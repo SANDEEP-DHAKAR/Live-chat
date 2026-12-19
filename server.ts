@@ -623,9 +623,14 @@ app.prepare().then(async () => {
         const tokenJson = (await tokenRes.json()) as {
           access_token?: string;
           error?: string;
+          error_description?: string;
         };
         if (!tokenRes.ok || !tokenJson.access_token) {
-          throw new Error(tokenJson.error || "Google token exchange failed");
+          throw new Error(
+            [tokenJson.error, tokenJson.error_description]
+              .filter(Boolean)
+              .join(": ") || "Google token exchange failed"
+          );
         }
 
         const profileRes = await fetch(
@@ -682,9 +687,11 @@ app.prepare().then(async () => {
         res.end();
       } catch (err) {
         console.error("Google callback error:", err);
+        const reason =
+          err instanceof Error ? err.message.slice(0, 120) : "unknown error";
         res.writeHead(302, {
           Location: `${nextPath}?auth_error=${encodeURIComponent(
-            "Google sign-in failed. Please try again."
+            `Google sign-in failed (${reason}).`
           )}`,
         });
         res.end();
