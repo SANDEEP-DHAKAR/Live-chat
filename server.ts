@@ -2,6 +2,19 @@ import { createServer } from "node:http";
 import crypto from "node:crypto";
 import next from "next";
 import { Server as SocketIOServer, type Socket } from "socket.io";
+import {
+  dbCreateRoom,
+  dbDeleteMessage,
+  dbGetRoom,
+  dbGetRoomMessages,
+  dbNukeRoomMessages,
+  dbPruneExpiredMessages,
+  dbSaveMessage,
+  dbUpdateMessageReactions,
+  dbUpdateRoomSettings,
+  initDb,
+  isDbConnected,
+} from "./src/lib/db";
 import type {
   EncryptedPayload,
   RoomParticipant,
@@ -183,7 +196,9 @@ function leaveCurrentRoom(socket: Socket, io: SocketIOServer): void {
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
-app.prepare().then(() => {
+app.prepare().then(async () => {
+  await initDb();
+
   const httpServer = createServer((req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -200,16 +215,22 @@ app.prepare().then(() => {
     maxHttpBufferSize: 1e5,
   });
 
+  let dbPruneTick = 0;
   setInterval(() => {
     for (const room of rooms.values()) {
       pruneExpiredMessages(room, io);
+    }
+    dbPruneTick += 1;
+    if (isDbConnected() && dbPruneTick >= 10) {
+      dbPruneTick = 0;
+      void dbPruneExpiredMessages().catch(() => {});
     }
   }, 3000);
 
   io.on("connection", (socket) => {
     socket.on(
       "room:create",
-      (
+      async (
         payload: {
           roomCode?: string;
           authHash?: string;
@@ -229,7 +250,8 @@ app.prepare().then(() => {
           return;
         }
 
-        if (rooms.has(roomCode)) {
+        const existingDbRoom = isDbConnected() ? await dbGetRoom(roomCode).catch(() => null) : null;
+        if (rooms.has(roomCode) || existingDbRoom) {
           ack?.({
             ok: false,
             error: "Room code is already active. Try generating a fresh code or joining it.",
@@ -268,6 +290,17 @@ app.prepare().then(() => {
         };
 
         rooms.set(roomCode, room);
+        if (isDbConnected()) {
+          await dbCreateRoom({
+            room_code: room.roomCode,
+            auth_hash: room.authHash,
+            host_id: room.hostId,
+            host_token_hash: room.hostTokenHash,
+            is_locked: room.isLocked,
+            zero_trace_mode: room.zeroTraceMode,
+            default_ttl_seconds: room.defaultTtlSeconds,
+          }).catch((err) => console.error("dbCreateRoom error:", err));
+        }
         socketSession.set(socket.id, { roomCode, userId });
         socket.join(roomCode);
 
@@ -283,7 +316,7 @@ app.prepare().then(() => {
 
     socket.on(
       "room:join",
-      (
+      async (
         payload: {
           roomCode?: string;
           authHash?: string;
@@ -296,7 +329,33 @@ app.prepare().then(() => {
         const authHash =
           typeof payload?.authHash === "string" ? payload.authHash.trim() : "";
 
-        const room = rooms.get(roomCode);
+        let room = rooms.get(roomCode);
+        if (!room && isDbConnected()) {
+          const dbRoom = await dbGetRoom(roomCode).catch(() => null);
+          if (dbRoom) {
+            const dbMessages = dbRoom.zero_trace_mode
+              ? []
+              : await dbGetRoomMessages(roomCode).catch(() => []);
+            const messageOwners = new Map<string, string>();
+            for (const m of dbMessages) {
+              messageOwners.set(m.id, m.senderId);
+            }
+            room = {
+              roomCode: dbRoom.room_code,
+              authHash: dbRoom.auth_hash,
+              hostId: dbRoom.host_id,
+              hostTokenHash: dbRoom.host_token_hash,
+              isLocked: dbRoom.is_locked,
+              zeroTraceMode: dbRoom.zero_trace_mode,
+              defaultTtlSeconds: dbRoom.default_ttl_seconds,
+              participants: new Map(),
+              messages: dbMessages,
+              messageOwners,
+            };
+            rooms.set(roomCode, room);
+          }
+        }
+
         if (!room) {
           ack?.({
             ok: false,
@@ -422,6 +481,11 @@ app.prepare().then(() => {
             const dropped = room.messages.shift();
             if (dropped) room.messageOwners.delete(dropped.id);
           }
+          if (isDbConnected()) {
+            void dbSaveMessage(message).catch((err) =>
+              console.error("dbSaveMessage error:", err)
+            );
+          }
         }
 
         io.to(room.roomCode).emit("message:new", message);
@@ -456,6 +520,11 @@ app.prepare().then(() => {
           } else {
             target.reactions[emoji] = [...existing, session.userId];
           }
+          if (isDbConnected()) {
+            void dbUpdateMessageReactions(messageId, target.reactions).catch(
+              () => {}
+            );
+          }
         }
 
         io.to(room.roomCode).emit("message:reaction-update", {
@@ -488,6 +557,9 @@ app.prepare().then(() => {
       room.messageOwners.delete(messageId);
       if (msg) {
         room.messages = room.messages.filter((m) => m.id !== messageId);
+      }
+      if (isDbConnected()) {
+        void dbDeleteMessage(messageId).catch(() => {});
       }
 
       io.to(room.roomCode).emit("message:deleted", {
@@ -557,10 +629,20 @@ app.prepare().then(() => {
           room.zeroTraceMode = data.zeroTraceMode;
           if (room.zeroTraceMode) {
             room.messages = [];
+            if (isDbConnected()) {
+              void dbNukeRoomMessages(room.roomCode).catch(() => {});
+            }
           }
         }
         if (VALID_TTLS.has(data.defaultTtlSeconds as RoomTTLOption)) {
           room.defaultTtlSeconds = data.defaultTtlSeconds as RoomTTLOption;
+        }
+        if (isDbConnected()) {
+          void dbUpdateRoomSettings(room.roomCode, {
+            isLocked: room.isLocked,
+            zeroTraceMode: room.zeroTraceMode,
+            defaultTtlSeconds: room.defaultTtlSeconds,
+          }).catch(() => {});
         }
 
         io.to(room.roomCode).emit("room:meta", buildRoomMeta(room));
@@ -590,6 +672,9 @@ app.prepare().then(() => {
 
       room.messages = [];
       room.messageOwners.clear();
+      if (isDbConnected()) {
+        void dbNukeRoomMessages(room.roomCode).catch(() => {});
+      }
       io.to(room.roomCode).emit("room:nuked");
       io.to(room.roomCode).emit("room:notice", {
         id: crypto.randomUUID(),
