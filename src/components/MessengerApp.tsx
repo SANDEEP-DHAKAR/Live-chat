@@ -17,13 +17,16 @@ import {
   Lock,
   LogOut,
   Mic,
+  Pause,
   Pencil,
+  Play,
   Search,
   Shield,
   ShieldAlert,
   Shuffle,
   SkipForward,
   Smile,
+  Sparkles,
   Square,
   Timer,
   Trash2,
@@ -56,12 +59,20 @@ import {
 } from "./SafetyModals";
 
 const QUICK_REACTIONS = ["❤️", "😂", "😮", "😢", "🙏", "👍"];
+const WAVE_BARS = [35, 65, 90, 45, 80, 55, 95, 60, 40, 85, 70, 50, 90, 45, 65, 35];
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function formatAudioSeconds(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
 function formatCountdown(msRemaining: number): string {
@@ -72,6 +83,90 @@ function formatCountdown(msRemaining: number): string {
   if (min < 60) return `${min}m ${sec.toString().padStart(2, "0")}s`;
   const hr = Math.floor(min / 60);
   return `${hr}h ${min % 60}m`;
+}
+
+function VoiceMessagePlayer({
+  src,
+  isMine,
+}: {
+  src: string;
+  isMine: boolean;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      void el.play();
+      setPlaying(true);
+    }
+  };
+
+  return (
+    <div
+      className={`flex items-center gap-3 rounded-[22px] px-3.5 py-2.5 min-w-[210px] sm:min-w-[240px] ${
+        isMine
+          ? "bg-gradient-to-br from-[#3b9eff] via-[#2b7fff] to-[#5b5ce6] text-white shadow-[0_6px_24px_rgba(43,127,255,0.22)]"
+          : "bg-[#16161c] border border-white/[0.08] text-zinc-100"
+      }`}
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onTimeUpdate={(e) => {
+          const d = e.currentTarget.duration;
+          if (d > 0) setProgress((e.currentTarget.currentTime / d) * 100);
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          setProgress(0);
+        }}
+      />
+      <button
+        type="button"
+        onClick={togglePlay}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+          isMine
+            ? "bg-white/20 hover:bg-white/30 text-white"
+            : "bg-white/10 hover:bg-white/20 text-white"
+        }`}
+        aria-label={playing ? "Pause voice note" : "Play voice note"}
+      >
+        {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+      </button>
+
+      <div className="flex flex-1 items-center gap-[3px] h-7">
+        {WAVE_BARS.map((height, idx) => {
+          const active = (idx / WAVE_BARS.length) * 100 <= progress;
+          return (
+            <span
+              key={idx}
+              className={`w-[3px] rounded-full transition-colors ${
+                active
+                  ? "bg-white"
+                  : isMine
+                  ? "bg-white/40"
+                  : "bg-zinc-600"
+              }`}
+              style={{ height: `${Math.max(22, height)}%` }}
+            />
+          );
+        })}
+      </div>
+
+      <span className="text-[11px] font-mono opacity-85 shrink-0">
+        {formatAudioSeconds(duration)}
+      </span>
+    </div>
+  );
 }
 
 function TogglePill({
@@ -86,12 +181,12 @@ function TogglePill({
       type="button"
       onClick={onChange}
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-        checked ? "bg-[#0095f6]" : "bg-neutral-700"
+        checked ? "bg-[#0095f6]" : "bg-zinc-700"
       }`}
       aria-pressed={checked}
     >
       <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
           checked ? "translate-x-6" : "translate-x-1"
         }`}
       />
@@ -118,7 +213,6 @@ export function MessengerApp({
   const [threads, setThreads] = useState<DmThreadSummary[]>([]);
   const [loungeRooms, setLoungeRooms] = useState<LoungeRoomInfo[]>([]);
 
-  // Active conversation selection
   const [activeScope, setActiveScope] = useState<{
     type: ChatScopeType;
     id: string;
@@ -131,11 +225,9 @@ export function MessengerApp({
   >("idle");
   const [matchEndedReason, setMatchEndedReason] = useState<string | null>(null);
 
-  // Search users
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<PublicUser[]>([]);
 
-  // Messages & notices for active chat
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [notices, setNotices] = useState<SecurityNotice[]>([]);
   const [draft, setDraft] = useState("");
@@ -147,7 +239,6 @@ export function MessengerApp({
   } | null>(null);
   const [openReactionFor, setOpenReactionFor] = useState<string | null>(null);
 
-  // Media: photo + view-once + voice recording
   const [viewOnceNextPhoto, setViewOnceNextPhoto] = useState(false);
   const [revealedImages, setRevealedImages] = useState<Record<string, boolean>>(
     {}
@@ -158,7 +249,6 @@ export function MessengerApp({
   const audioChunksRef = useRef<Blob[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Typing
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const typingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>(
     {}
@@ -166,7 +256,6 @@ export function MessengerApp({
   const selfTypingRef = useRef(false);
   const selfTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Privacy & Safety Settings
   const [manualBlur, setManualBlur] = useState(false);
   const [autoFocusBlur, setAutoFocusBlur] = useState(false);
   const [autoBlurOnSwitch, setAutoBlurOnSwitch] = useState(true);
@@ -178,7 +267,6 @@ export function MessengerApp({
   const [appPin, setAppPin] = useState<string | null>(null);
   const [isPinLocked, setIsPinLocked] = useState(false);
 
-  // Drawers & Modals
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [shareLinkOpen, setShareLinkOpen] = useState(false);
   const [pinSetupOpen, setPinSetupOpen] = useState(false);
@@ -271,7 +359,7 @@ export function MessengerApp({
             setNotices([
               {
                 id: `lounge-intro-${room.id}`,
-                text: `Joined ${room.name} · Be kind and stay safe`,
+                text: `Joined ${room.name} · Respectful & safe conversations`,
                 createdAt: Date.now(),
                 severity: "info",
               },
@@ -286,7 +374,6 @@ export function MessengerApp({
     [socket]
   );
 
-  // Load saved local 4-digit PIN
   useEffect(() => {
     try {
       const savedPin = localStorage.getItem(`kavach_pin_${currentUser.id}`);
@@ -298,7 +385,6 @@ export function MessengerApp({
     }
   }, [currentUser.id]);
 
-  // Initial load + deep-link /u/username handling
   useEffect(() => {
     refreshThreads();
     refreshLounges();
@@ -316,7 +402,6 @@ export function MessengerApp({
     openDmWithUser,
   ]);
 
-  // Live user search
   useEffect(() => {
     const q = searchQuery.trim();
     if (!q) {
@@ -348,7 +433,6 @@ export function MessengerApp({
     window.location.replace("https://www.wikipedia.org");
   }, [socket]);
 
-  // Countdown tick & expire messages locally
   useEffect(() => {
     const id = setInterval(() => {
       const t = Date.now();
@@ -360,12 +444,10 @@ export function MessengerApp({
     return () => clearInterval(id);
   }, []);
 
-  // Scroll to bottom on new message
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, notices.length]);
 
-  // Privacy Shield + Shortcuts + Tab Title unread reset
   useEffect(() => {
     const onVis = () => {
       if (document.hidden) {
@@ -440,7 +522,6 @@ export function MessengerApp({
     };
   }, [autoBlurOnSwitch, socket, triggerPanicExit]);
 
-  // Update tab title with privacy-safe unread counter
   useEffect(() => {
     if (typeof document === "undefined") return;
     if (bgUnreadCount > 0 && document.hidden) {
@@ -448,7 +529,6 @@ export function MessengerApp({
     }
   }, [bgUnreadCount]);
 
-  // Socket event listeners
   useEffect(() => {
     const onMessage = (msg: ChatMessage) => {
       const cur = activeScopeRef.current;
@@ -545,9 +625,7 @@ export function MessengerApp({
       setMessages((prev) => prev.filter((m) => !m.vanish));
     };
 
-    const onDmRefresh = () => {
-      refreshThreads();
-    };
+    const onDmRefresh = () => refreshThreads();
 
     const onDmStatusChanged = (data: {
       threadId: string;
@@ -725,13 +803,7 @@ export function MessengerApp({
       socket.off("chat:notice", onChatNotice);
       socket.off("safety:blocked-user", onBlockedUser);
     };
-  }, [
-    socket,
-    currentUser.id,
-    soundEnabled,
-    browserNotifs,
-    refreshThreads,
-  ]);
+  }, [socket, currentUser.id, soundEnabled, browserNotifs, refreshThreads]);
 
   const acceptedChats = useMemo(
     () =>
@@ -924,7 +996,6 @@ export function MessengerApp({
     }
   };
 
-  // Find last message sent by me that peer has seen
   const lastSeenMessageId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
@@ -972,29 +1043,37 @@ export function MessengerApp({
   const typingNames = Object.values(typingUsers);
 
   return (
-    <div className="flex h-screen bg-black text-neutral-100 overflow-hidden">
-      {/* Left Instagram DM Inbox Sidebar */}
+    <div className="flex h-screen bg-[#050507] text-zinc-100 overflow-hidden relative">
+      {/* Ambient top lighting */}
+      <div className="pointer-events-none fixed inset-x-0 -top-40 h-72 bg-gradient-to-b from-indigo-500/[0.06] via-fuchsia-500/[0.03] to-transparent blur-3xl" />
+
+      {/* Left Luxury Sidebar */}
       <aside
         className={`${
           activeScope ? "hidden md:flex" : "flex"
-        } w-full md:w-[340px] shrink-0 flex-col border-r border-neutral-800 bg-black`}
+        } relative z-10 w-full md:w-[360px] shrink-0 flex-col border-r border-white/[0.07] bg-[#08080c]/95 backdrop-blur-2xl`}
       >
         {/* Top Profile Header */}
-        <div className="flex h-16 items-center justify-between px-4 border-b border-neutral-900">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-              style={{ backgroundColor: currentUser.avatarColor }}
-            >
-              {currentUser.username.slice(0, 2).toUpperCase()}
+        <div className="flex h-[68px] items-center justify-between px-4 border-b border-white/[0.06]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 shrink-0 rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
+              <div
+                className="flex h-full w-full items-center justify-center rounded-full text-xs font-bold text-white"
+                style={{ backgroundColor: currentUser.avatarColor }}
+              >
+                {currentUser.username.slice(0, 2).toUpperCase()}
+              </div>
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-bold text-white">
+                <span className="truncate text-sm font-bold tracking-tight text-white">
                   @{currentUser.username}
                 </span>
-                <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] shrink-0" />
               </div>
+              <p className="text-[11px] text-zinc-500 truncate">
+                {currentUser.isGuest ? "Guest session" : "Active on Kavach"}
+              </p>
             </div>
           </div>
 
@@ -1002,7 +1081,7 @@ export function MessengerApp({
             <button
               onClick={() => setShareLinkOpen(true)}
               title="Share your /u/ link"
-              className="rounded-lg p-2 text-neutral-300 hover:bg-neutral-900 hover:text-white transition"
+              className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
             >
               <Link2 className="h-4 w-4" />
             </button>
@@ -1010,7 +1089,7 @@ export function MessengerApp({
               <button
                 onClick={() => setIsPinLocked(true)}
                 title="Lock app now"
-                className="rounded-lg p-2 text-neutral-300 hover:bg-neutral-900 hover:text-white transition"
+                className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
               >
                 <Lock className="h-4 w-4" />
               </button>
@@ -1018,28 +1097,28 @@ export function MessengerApp({
             <button
               onClick={() => setDetailsOpen(true)}
               title="Settings & Privacy"
-              className="rounded-lg p-2 text-neutral-300 hover:bg-neutral-900 hover:text-white transition"
+              className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
             >
               <Info className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Search Users Bar */}
-        <div className="px-3 pt-3 pb-2">
+        {/* Frosted Search Input */}
+        <div className="px-3.5 pt-3.5 pb-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-500" />
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search @username to message..."
-              className="w-full rounded-xl bg-[#1a1a1a] pl-9 pr-8 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-neutral-700"
+              placeholder="Search @username..."
+              className="w-full rounded-2xl border border-white/[0.07] bg-white/[0.04] pl-10 pr-8 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-[#0095f6]/60 focus:bg-white/[0.06] focus:outline-none transition"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1047,15 +1126,15 @@ export function MessengerApp({
           </div>
         </div>
 
-        {/* Search Results Dropdown */}
+        {/* Search Results or Segmented Tabs */}
         {searchQuery.trim() ? (
-          <div className="flex-1 overflow-y-auto px-2 py-1 space-y-1">
-            <div className="px-2 py-1 text-[11px] font-semibold text-neutral-400">
+          <div className="flex-1 overflow-y-auto px-3 py-1 space-y-1">
+            <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
               People
             </div>
             {searchResults.length === 0 ? (
-              <p className="px-3 py-6 text-center text-xs text-neutral-500">
-                No matching user found. Share your link to invite friends!
+              <p className="px-3 py-8 text-center text-xs text-zinc-500">
+                No user found. Share your `/u/` link to invite friends!
               </p>
             ) : (
               searchResults.map((u) => (
@@ -1065,28 +1144,28 @@ export function MessengerApp({
                     setSearchQuery("");
                     openDmWithUser({ targetUserId: u.id });
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-neutral-900 transition"
+                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left hover:bg-white/[0.06] transition"
                 >
                   <div className="relative">
                     <div
-                      className="flex h-10 w-10 items-center justify-center rounded-full text-xs font-bold text-white"
+                      className="flex h-11 w-11 items-center justify-center rounded-full text-xs font-bold text-white"
                       style={{ backgroundColor: u.avatarColor }}
                     >
                       {u.username.slice(0, 2).toUpperCase()}
                     </div>
                     {u.online && (
-                      <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-black bg-emerald-500" />
+                      <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#08080c] bg-emerald-400" />
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold text-white">
                       @{u.username}
                     </div>
-                    <div className="truncate text-xs text-neutral-400">
+                    <div className="truncate text-xs text-zinc-400">
                       {u.displayName}
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-[#0095f6]">
+                  <span className="rounded-full bg-[#0095f6]/15 px-3 py-1 text-[11px] font-semibold text-[#38a1ff]">
                     Message
                   </span>
                 </button>
@@ -1095,78 +1174,79 @@ export function MessengerApp({
           </div>
         ) : (
           <>
-            {/* 4 Clean Instagram Tabs */}
-            <div className="grid grid-cols-4 border-b border-neutral-900 px-2 text-xs font-semibold">
-              <button
-                onClick={() => setLeftTab("chats")}
-                className={`py-2.5 border-b-2 transition ${
-                  leftTab === "chats"
-                    ? "border-white text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-300"
-                }`}
-              >
-                Chats
-              </button>
-              <button
-                onClick={() => setLeftTab("requests")}
-                className={`py-2.5 border-b-2 transition flex items-center justify-center gap-1 ${
-                  leftTab === "requests"
-                    ? "border-white text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-300"
-                }`}
-              >
-                <span>Requests</span>
-                {incomingRequests.length > 0 && (
-                  <span className="rounded-full bg-[#0095f6] px-1.5 py-0.2 text-[10px] text-white">
-                    {incomingRequests.length}
-                  </span>
-                )}
-              </button>
-              <button
-                onClick={() => {
-                  setLeftTab("lounge");
-                  refreshLounges();
-                }}
-                className={`py-2.5 border-b-2 transition ${
-                  leftTab === "lounge"
-                    ? "border-white text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-300"
-                }`}
-              >
-                Lounge
-              </button>
-              <button
-                onClick={() => setLeftTab("match")}
-                className={`py-2.5 border-b-2 transition ${
-                  leftTab === "match"
-                    ? "border-white text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-300"
-                }`}
-              >
-                Match
-              </button>
+            {/* Segmented Pill Tabs */}
+            <div className="px-3.5 pb-2.5">
+              <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/[0.04] p-1 border border-white/[0.06] text-xs font-semibold">
+                <button
+                  onClick={() => setLeftTab("chats")}
+                  className={`rounded-xl py-2 transition ${
+                    leftTab === "chats"
+                      ? "bg-white/[0.12] text-white shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  Chats
+                </button>
+                <button
+                  onClick={() => setLeftTab("requests")}
+                  className={`rounded-xl py-2 transition flex items-center justify-center gap-1 ${
+                    leftTab === "requests"
+                      ? "bg-white/[0.12] text-white shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  <span>Req</span>
+                  {incomingRequests.length > 0 && (
+                    <span className="rounded-full bg-[#0095f6] px-1.5 py-0.2 text-[10px] text-white">
+                      {incomingRequests.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  onClick={() => {
+                    setLeftTab("lounge");
+                    refreshLounges();
+                  }}
+                  className={`rounded-xl py-2 transition ${
+                    leftTab === "lounge"
+                      ? "bg-white/[0.12] text-white shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  Lounge
+                </button>
+                <button
+                  onClick={() => setLeftTab("match")}
+                  className={`rounded-xl py-2 transition ${
+                    leftTab === "match"
+                      ? "bg-white/[0.12] text-white shadow-sm"
+                      : "text-zinc-500 hover:text-zinc-200"
+                  }`}
+                >
+                  Match
+                </button>
+              </div>
             </div>
 
-            {/* Tab Content */}
-            <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+            <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1">
               {leftTab === "chats" && (
                 <>
                   {acceptedChats.length === 0 ? (
-                    <div className="p-6 text-center space-y-3">
-                      <p className="text-xs text-neutral-400">
-                        No DMs yet. Search a username, share your personal chat
-                        link, or hop into the Safe Lounge!
+                    <div className="m-2 rounded-3xl border border-white/[0.06] bg-white/[0.02] p-6 text-center space-y-3">
+                      <p className="text-xs text-zinc-400 leading-relaxed">
+                        No conversations yet. Share your private link or meet
+                        people in the Lounge.
                       </p>
                       <div className="flex flex-col gap-2">
                         <button
                           onClick={() => setShareLinkOpen(true)}
-                          className="rounded-xl bg-[#0095f6] py-2 text-xs font-semibold text-white hover:bg-[#1877f2]"
+                          className="rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-2.5 text-xs font-semibold text-white shadow-md shadow-sky-500/20 hover:brightness-110 transition"
                         >
-                          Share My /u/{currentUser.username} Link
+                          Share /u/{currentUser.username}
                         </button>
                         <button
                           onClick={() => setLeftTab("lounge")}
-                          className="rounded-xl bg-[#262626] py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+                          className="rounded-2xl bg-white/[0.07] py-2.5 text-xs font-semibold text-white hover:bg-white/[0.12] transition"
                         >
                           Explore Safe Lounge
                         </button>
@@ -1183,19 +1263,29 @@ export function MessengerApp({
                           onClick={() =>
                             openDmWithUser({ targetUserId: t.peer.id })
                           }
-                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
-                            isActive ? "bg-[#1a1a1a]" : "hover:bg-neutral-900/70"
+                          className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
+                            isActive
+                              ? "bg-white/[0.09] border border-white/[0.08]"
+                              : "border border-transparent hover:bg-white/[0.04]"
                           }`}
                         >
                           <div className="relative shrink-0">
                             <div
-                              className="flex h-12 w-12 items-center justify-center rounded-full text-sm font-bold text-white"
-                              style={{ backgroundColor: t.peer.avatarColor }}
+                              className={`rounded-full p-[2px] ${
+                                t.unreadCount > 0 || t.peer.online
+                                  ? "bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5]"
+                                  : "bg-transparent"
+                              }`}
                             >
-                              {t.peer.username.slice(0, 2).toUpperCase()}
+                              <div
+                                className="flex h-11 w-11 items-center justify-center rounded-full text-xs font-bold text-white border-2 border-[#08080c]"
+                                style={{ backgroundColor: t.peer.avatarColor }}
+                              >
+                                {t.peer.username.slice(0, 2).toUpperCase()}
+                              </div>
                             </div>
                             {t.peer.online && (
-                              <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-black bg-emerald-500" />
+                              <span className="absolute bottom-0.5 right-0.5 h-3 w-3 rounded-full border-2 border-[#08080c] bg-emerald-400" />
                             )}
                           </div>
 
@@ -1205,14 +1295,14 @@ export function MessengerApp({
                                 @{t.peer.username}
                               </span>
                               {t.vanishMode && (
-                                <Flame className="h-3.5 w-3.5 text-[#0095f6] shrink-0" />
+                                <Flame className="h-3.5 w-3.5 text-violet-400 shrink-0" />
                               )}
                             </div>
                             <p
                               className={`truncate text-xs ${
                                 t.unreadCount > 0
                                   ? "font-semibold text-white"
-                                  : "text-neutral-400"
+                                  : "text-zinc-400"
                               }`}
                             >
                               {t.lastMessage
@@ -1224,7 +1314,9 @@ export function MessengerApp({
                           </div>
 
                           {t.unreadCount > 0 && (
-                            <span className="h-2.5 w-2.5 rounded-full bg-[#0095f6] shrink-0" />
+                            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#0095f6] px-1.5 text-[10px] font-bold text-white shrink-0">
+                              {t.unreadCount}
+                            </span>
                           )}
                         </button>
                       );
@@ -1236,9 +1328,9 @@ export function MessengerApp({
               {leftTab === "requests" && (
                 <>
                   {incomingRequests.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-neutral-500">
-                      No pending message requests. Anyone new who messages your
-                      link lands here first so you stay in control.
+                    <div className="m-2 rounded-3xl border border-white/[0.06] bg-white/[0.02] p-6 text-center text-xs text-zinc-500 leading-relaxed">
+                      No pending requests. New visitors from your `/u/` link
+                      wait here until you accept.
                     </div>
                   ) : (
                     incomingRequests.map((t) => (
@@ -1247,10 +1339,10 @@ export function MessengerApp({
                         onClick={() =>
                           openDmWithUser({ targetUserId: t.peer.id })
                         }
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
+                        className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
                           activeScope?.id === t.threadId
-                            ? "bg-[#1a1a1a]"
-                            : "hover:bg-neutral-900/70"
+                            ? "bg-white/[0.09] border border-white/[0.08]"
+                            : "hover:bg-white/[0.04]"
                         }`}
                       >
                         <div
@@ -1263,11 +1355,11 @@ export function MessengerApp({
                           <div className="truncate text-sm font-semibold text-white">
                             @{t.peer.username}
                           </div>
-                          <div className="truncate text-xs text-neutral-400">
+                          <div className="truncate text-xs text-zinc-400">
                             {t.lastMessage?.preview || "Wants to message you"}
                           </div>
                         </div>
-                        <span className="rounded-full bg-[#0095f6]/20 px-2 py-0.5 text-[10px] font-semibold text-[#0095f6]">
+                        <span className="rounded-full bg-[#0095f6]/20 border border-[#0095f6]/30 px-2.5 py-0.5 text-[10px] font-semibold text-[#4daeff]">
                           Review
                         </span>
                       </button>
@@ -1278,9 +1370,8 @@ export function MessengerApp({
 
               {leftTab === "lounge" && (
                 <div className="space-y-1.5 p-1">
-                  <p className="px-2 pb-1 text-[11px] text-neutral-400">
-                    Public safe rooms — meet people anytime without sharing
-                    personal info.
+                  <p className="px-2 pb-1 text-[11px] text-zinc-500">
+                    Public safe spaces · Zero personal info shared
                   </p>
                   {loungeRooms.map((room) => {
                     const isActive =
@@ -1290,11 +1381,13 @@ export function MessengerApp({
                       <button
                         key={room.id}
                         onClick={() => openLoungeRoom(room)}
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition ${
-                          isActive ? "bg-[#1a1a1a]" : "hover:bg-neutral-900/80"
+                        className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition ${
+                          isActive
+                            ? "bg-white/[0.09] border border-white/[0.08]"
+                            : "border border-transparent hover:bg-white/[0.04]"
                         }`}
                       >
-                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#1a1a1a] border border-neutral-800 text-lg">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/[0.05] border border-white/[0.08] text-lg">
                           {room.emoji}
                         </div>
                         <div className="min-w-0 flex-1">
@@ -1302,11 +1395,11 @@ export function MessengerApp({
                             <span className="text-sm font-semibold text-white">
                               {room.name}
                             </span>
-                            <span className="text-[11px] text-emerald-400">
-                              {room.onlineCount} online
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                              {room.onlineCount} live
                             </span>
                           </div>
-                          <p className="truncate text-xs text-neutral-400">
+                          <p className="truncate text-xs text-zinc-400 mt-0.5">
                             {room.topic}
                           </p>
                         </div>
@@ -1317,35 +1410,39 @@ export function MessengerApp({
               )}
 
               {leftTab === "match" && (
-                <div className="p-4 text-center space-y-4">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
-                    <div className="flex h-full w-full items-center justify-center rounded-full bg-black">
-                      <Shuffle className="h-6 w-6 text-white" />
+                <div className="m-2 rounded-3xl border border-white/[0.07] bg-white/[0.02] p-5 text-center space-y-4">
+                  <div className="relative mx-auto flex h-16 w-16 items-center justify-center">
+                    {matchStatus === "waiting" && (
+                      <span className="absolute inset-0 rounded-full bg-[#0095f6]/25 animate-ping" />
+                    )}
+                    <div className="relative flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
+                      <div className="flex h-full w-full items-center justify-center rounded-full bg-[#09090d]">
+                        <Shuffle className="h-6 w-6 text-white" />
+                      </div>
                     </div>
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">
                       Safe 1-on-1 Match
                     </h3>
-                    <p className="mt-1 text-xs text-neutral-400 leading-relaxed">
-                      Talk privately with someone online right now. Skip or
-                      block anytime.
+                    <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
+                      Instant anonymous pairing with Skip &amp; Report safety.
                     </p>
                   </div>
 
                   {matchStatus === "waiting" ? (
                     <div className="space-y-2">
-                      <p className="text-xs text-[#0095f6] animate-pulse">
-                        Looking for someone safe to chat with...
+                      <p className="text-xs text-[#38a1ff] animate-pulse">
+                        Finding someone online...
                       </p>
                       <button
                         onClick={() => {
                           socket.emit("match:cancel");
                           setMatchStatus("idle");
                         }}
-                        className="w-full rounded-xl bg-[#262626] py-2.5 text-xs font-semibold text-white hover:bg-neutral-700"
+                        className="w-full rounded-2xl bg-white/[0.08] py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition"
                       >
-                        Cancel Search
+                        Cancel
                       </button>
                     </div>
                   ) : (
@@ -1362,16 +1459,14 @@ export function MessengerApp({
                           }
                         );
                       }}
-                      className="w-full rounded-xl bg-[#0095f6] py-2.5 text-sm font-semibold text-white hover:bg-[#1877f2] transition"
+                      className="w-full rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 hover:brightness-110 transition"
                     >
                       Find Safe Match
                     </button>
                   )}
 
                   {matchEndedReason && (
-                    <p className="text-xs text-neutral-400">
-                      {matchEndedReason}
-                    </p>
+                    <p className="text-xs text-zinc-400">{matchEndedReason}</p>
                   )}
                 </div>
               )}
@@ -1380,42 +1475,46 @@ export function MessengerApp({
         )}
 
         {/* Bottom quick safety bar */}
-        <div className="border-t border-neutral-900 p-3 flex items-center gap-2">
+        <div className="border-t border-white/[0.06] p-3 flex items-center gap-2">
           <button
             onClick={() => setManualBlur((v) => !v)}
-            className="flex-1 rounded-xl bg-[#1a1a1a] py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-800"
+            className="flex-1 rounded-2xl bg-white/[0.06] py-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.11] transition"
           >
             {isShieldBlurred ? "Show Chat" : "Hide Screen"}
           </button>
           <button
             onClick={triggerPanicExit}
-            className="flex-1 rounded-xl bg-rose-600/90 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+            className="flex-1 rounded-2xl bg-rose-600/90 py-2.5 text-xs font-semibold text-white hover:bg-rose-500 shadow-sm shadow-rose-600/20 transition"
           >
             Quick Exit
           </button>
         </div>
       </aside>
 
-      {/* Right Pane: Active Chat Thread or Welcome Empty State */}
+      {/* Main Conversation Stage */}
       <div
         className={`${
           activeScope ? "flex" : "hidden md:flex"
-        } flex-1 flex-col min-w-0 bg-black relative`}
+        } relative z-10 flex-1 flex-col min-w-0 bg-[#050507]`}
       >
         {!activeScope ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-            <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-full border-2 border-white/80">
-              <Users className="h-9 w-9 text-white" />
+          <div className="flex flex-1 flex-col items-center justify-center p-6 text-center animate-soft-pop">
+            <div className="mb-5 flex h-24 w-24 items-center justify-center rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px] shadow-2xl shadow-pink-500/15">
+              <div className="flex h-full w-full items-center justify-center rounded-full bg-[#07070b]">
+                <Users className="h-10 w-10 text-white" />
+              </div>
             </div>
-            <h2 className="text-xl font-semibold text-white">Your Messages</h2>
-            <p className="mt-1 max-w-xs text-xs text-neutral-400">
-              Send private messages, view-once photos, or voice notes—or meet
-              someone safely in the Lounge.
+            <h2 className="text-2xl font-bold tracking-tight text-white">
+              Your Private Inbox
+            </h2>
+            <p className="mt-1.5 max-w-xs text-xs text-zinc-400 leading-relaxed">
+              Send disappearing DMs, view-once photos, and voice notes—or jump
+              into the Safe Lounge anytime.
             </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
               <button
                 onClick={() => setShareLinkOpen(true)}
-                className="rounded-lg bg-[#0095f6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1877f2]"
+                className="rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] px-5 py-2.5 text-xs font-semibold text-white shadow-lg shadow-sky-500/20 hover:brightness-110 transition"
               >
                 Share My Chat Link
               </button>
@@ -1424,7 +1523,7 @@ export function MessengerApp({
                   setLeftTab("lounge");
                   if (loungeRooms[0]) openLoungeRoom(loungeRooms[0]);
                 }}
-                className="rounded-lg bg-[#262626] px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+                className="rounded-2xl bg-white/[0.08] border border-white/[0.08] px-5 py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition"
               >
                 Open Safe Lounge
               </button>
@@ -1432,9 +1531,9 @@ export function MessengerApp({
           </div>
         ) : (
           <>
-            {/* Top Thread Header */}
-            <header className="flex h-16 shrink-0 items-center justify-between border-b border-neutral-800 px-3 sm:px-4">
-              <div className="flex items-center gap-2.5 min-w-0">
+            {/* Frosted Glass Chat Header */}
+            <header className="flex h-[68px] shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#09090d]/80 backdrop-blur-2xl px-3 sm:px-5">
+              <div className="flex items-center gap-3 min-w-0">
                 <button
                   onClick={() => {
                     if (activeScope.type === "lounge") {
@@ -1445,7 +1544,7 @@ export function MessengerApp({
                     setActiveLounge(null);
                     setActiveMatch(null);
                   }}
-                  className="md:hidden rounded-full p-1.5 text-neutral-300 hover:bg-neutral-900"
+                  className="md:hidden rounded-full p-2 text-zinc-300 hover:bg-white/10"
                   aria-label="Back to chats"
                 >
                   <ArrowLeft className="h-5 w-5" />
@@ -1454,41 +1553,49 @@ export function MessengerApp({
                 {activePeer ? (
                   <div className="h-10 w-10 shrink-0 rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
                     <div
-                      className="flex h-full w-full items-center justify-center rounded-full text-xs font-bold text-white"
+                      className="flex h-full w-full items-center justify-center rounded-full text-xs font-bold text-white border border-black"
                       style={{ backgroundColor: activePeer.avatarColor }}
                     >
                       {activePeer.username.slice(0, 2).toUpperCase()}
                     </div>
                   </div>
                 ) : (
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1a1a1a] border border-neutral-800 text-lg">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/[0.06] border border-white/[0.08] text-lg">
                     {activeLounge?.emoji || "💬"}
                   </div>
                 )}
 
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-semibold text-white">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-bold tracking-tight text-white">
                       {activePeer
                         ? `@${activePeer.username}`
                         : activeLounge?.name || "Chat"}
                     </span>
                     {activeDm?.vanishMode && (
-                      <span className="rounded-full bg-[#0095f6]/20 px-2 py-0.5 text-[10px] font-semibold text-[#0095f6]">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/20 border border-violet-400/30 px-2 py-0.5 text-[10px] font-semibold text-violet-300">
+                        <Sparkles className="h-2.5 w-2.5" />
                         Vanish
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-neutral-400 truncate">
-                    {activeScope.type === "dm"
-                      ? activePeer?.online
-                        ? "Active now"
-                        : isPendingIncomingRequest
-                        ? "Message Request"
-                        : "Private DM"
-                      : activeScope.type === "lounge"
-                      ? activeLounge?.topic
-                      : "Safe 1-on-1 Match"}
+                  <p className="text-xs text-zinc-400 truncate flex items-center gap-1.5">
+                    {activeScope.type === "dm" ? (
+                      activePeer?.online ? (
+                        <>
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                          <span className="text-emerald-400/90">Active now</span>
+                        </>
+                      ) : isPendingIncomingRequest ? (
+                        "Message Request"
+                      ) : (
+                        "Private DM"
+                      )
+                    ) : activeScope.type === "lounge" ? (
+                      activeLounge?.topic
+                    ) : (
+                      "Safe 1-on-1 Match"
+                    )}
                   </p>
                 </div>
               </div>
@@ -1503,7 +1610,7 @@ export function MessengerApp({
                       setMatchStatus("waiting");
                       socket.emit("match:find", {});
                     }}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#262626] px-3 py-1.5 text-xs font-semibold text-white hover:bg-neutral-700"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/[0.15] transition"
                   >
                     <SkipForward className="h-3.5 w-3.5" />
                     <span>Next</span>
@@ -1523,8 +1630,8 @@ export function MessengerApp({
                       title="Toggle Vanish Mode"
                       className={`rounded-full p-2 transition ${
                         activeDm.vanishMode
-                          ? "bg-[#0095f6]/20 text-[#0095f6]"
-                          : "text-neutral-300 hover:bg-neutral-900"
+                          ? "bg-violet-500/20 text-violet-300"
+                          : "text-zinc-300 hover:bg-white/[0.08]"
                       }`}
                     >
                       <Flame className="h-5 w-5" />
@@ -1537,7 +1644,7 @@ export function MessengerApp({
                   className={`rounded-full p-2 transition ${
                     isShieldBlurred
                       ? "bg-amber-500/20 text-amber-300"
-                      : "text-neutral-300 hover:bg-neutral-900"
+                      : "text-zinc-300 hover:bg-white/[0.08]"
                   }`}
                 >
                   {isShieldBlurred ? (
@@ -1550,7 +1657,7 @@ export function MessengerApp({
                 <button
                   onClick={triggerPanicExit}
                   title="Quick Exit (Esc × 2)"
-                  className="md:hidden rounded-full bg-rose-600/90 px-2.5 py-1 text-xs font-semibold text-white"
+                  className="md:hidden rounded-full bg-rose-600/90 px-3 py-1 text-xs font-semibold text-white"
                 >
                   Exit
                 </button>
@@ -1558,24 +1665,23 @@ export function MessengerApp({
                 <button
                   onClick={() => setDetailsOpen(true)}
                   title="Details & Safety"
-                  className="rounded-full p-2 text-neutral-300 hover:bg-neutral-900"
+                  className="rounded-full p-2 text-zinc-300 hover:bg-white/[0.08] transition"
                 >
                   <Info className="h-5 w-5" />
                 </button>
               </div>
             </header>
 
-            {/* Vanish Mode Notice Bar */}
+            {/* Vanish Banner */}
             {activeDm?.vanishMode && (
-              <div className="border-b border-dashed border-neutral-800 bg-[#0c0c14] px-4 py-1.5 text-center text-[11px] text-[#0095f6]">
-                Vanish Mode is ON — Vanish messages disappear when you turn
-                this off.
+              <div className="border-b border-dashed border-violet-500/30 bg-violet-950/20 px-4 py-1.5 text-center text-[11px] text-violet-300">
+                Vanish Mode ON — Messages sent here vanish when turned off.
               </div>
             )}
 
-            {/* Chat Messages Feed */}
+            {/* Messages Area */}
             <main
-              className={`relative flex-1 overflow-y-auto px-4 py-4 ${
+              className={`relative flex-1 overflow-y-auto px-4 py-5 ${
                 copyGuard ? "select-none" : ""
               }`}
               onContextMenu={(e) => {
@@ -1583,31 +1689,31 @@ export function MessengerApp({
               }}
             >
               {isShieldBlurred && (
-                <div className="fixed inset-0 md:left-[340px] top-16 z-30 flex flex-col items-center justify-center bg-black/85 backdrop-blur-xl p-6 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-neutral-900 border border-neutral-800 text-white mb-3">
+                <div className="fixed inset-0 md:left-[360px] top-[68px] z-30 flex flex-col items-center justify-center bg-[#050507]/85 backdrop-blur-2xl p-6 text-center">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-3xl bg-white/[0.06] border border-white/10 text-white mb-3">
                     <Shield className="h-6 w-6" />
                   </div>
                   <h3 className="text-base font-semibold text-white">
-                    Chat Hidden
+                    Screen Hidden for Privacy
                   </h3>
-                  <p className="mt-1 text-xs text-neutral-400">
-                    Tap below whenever you&apos;re ready.
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Tap below when it&apos;s safe to view again.
                   </p>
                   <button
                     onClick={() => {
                       setManualBlur(false);
                       setAutoFocusBlur(false);
                     }}
-                    className="mt-4 rounded-lg bg-[#0095f6] px-5 py-2 text-xs font-semibold text-white"
+                    className="mt-4 rounded-2xl bg-[#0095f6] px-6 py-2.5 text-xs font-semibold text-white shadow-lg shadow-sky-500/20"
                   >
-                    Show Chat
+                    Show Messages
                   </button>
                 </div>
               )}
 
               <div
-                className={`mx-auto max-w-3xl space-y-2.5 ${
-                  isShieldBlurred ? "blur-lg pointer-events-none" : ""
+                className={`mx-auto max-w-3xl space-y-2.5 transition ${
+                  isShieldBlurred ? "blur-xl pointer-events-none" : ""
                 }`}
               >
                 {timeline.map((entry) => {
@@ -1617,7 +1723,7 @@ export function MessengerApp({
                         key={entry.item.id}
                         className="flex justify-center py-1.5"
                       >
-                        <span className="text-[11px] text-neutral-500">
+                        <span className="rounded-full bg-white/[0.04] border border-white/[0.06] px-3.5 py-1 text-[11px] text-zinc-400">
                           {entry.item.text}
                         </span>
                       </div>
@@ -1650,27 +1756,27 @@ export function MessengerApp({
                   return (
                     <div
                       key={msg.id}
-                      className={`group flex flex-col ${
+                      className={`group animate-soft-pop flex flex-col ${
                         isMine ? "items-end" : "items-start"
-                      } ${hasReactions ? "mb-3" : ""}`}
+                      } ${hasReactions ? "mb-3.5" : ""}`}
                     >
                       {msg.replyTo && (
                         <div
-                          className={`mb-1 max-w-[70%] text-[11px] text-neutral-400 ${
+                          className={`mb-1 max-w-[72%] text-[11px] text-zinc-400 ${
                             isMine ? "text-right mr-2" : "ml-10"
                           }`}
                         >
-                          <div>
+                          <div className="mb-0.5">
                             Replied to @{msg.replyTo.senderUsername}
                           </div>
-                          <div className="inline-block rounded-2xl bg-[#1a1a1a] px-3 py-1 text-neutral-300 truncate max-w-full">
+                          <div className="inline-block rounded-2xl bg-white/[0.06] border border-white/[0.06] px-3 py-1.5 text-zinc-300 truncate max-w-full">
                             {msg.replyTo.snippet}
                           </div>
                         </div>
                       )}
 
                       <div
-                        className={`flex items-end gap-2 max-w-[82%] sm:max-w-[68%] ${
+                        className={`flex items-end gap-2 max-w-[84%] sm:max-w-[68%] ${
                           isMine ? "flex-row-reverse" : "flex-row"
                         }`}
                       >
@@ -1687,7 +1793,7 @@ export function MessengerApp({
                                 ? `Message @${msg.senderUsername}`
                                 : `@${msg.senderUsername}`
                             }
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white mb-0.5"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white mb-0.5 shadow"
                             style={{ backgroundColor: msg.senderColor }}
                           >
                             {msg.senderUsername.slice(0, 2).toUpperCase()}
@@ -1696,12 +1802,11 @@ export function MessengerApp({
 
                         <div className="relative">
                           {!isMine && activeScope.type === "lounge" && (
-                            <div className="ml-2 mb-0.5 text-[11px] text-neutral-400">
+                            <div className="ml-2 mb-0.5 text-[11px] text-zinc-400">
                               @{msg.senderUsername}
                             </div>
                           )}
 
-                          {/* Bubble Content */}
                           {msg.msgType === "image" ? (
                             msg.viewOnce ? (
                               <button
@@ -1718,12 +1823,12 @@ export function MessengerApp({
                                     }
                                   );
                                 }}
-                                className={`flex items-center gap-2 rounded-3xl px-4 py-3 text-xs font-semibold border transition ${
+                                className={`flex items-center gap-2.5 rounded-[22px] px-4 py-3 text-xs font-semibold border transition ${
                                   !isMine && viewedByMe
-                                    ? "border-neutral-800 bg-[#141414] text-neutral-500 cursor-default"
+                                    ? "border-white/[0.06] bg-white/[0.03] text-zinc-500 cursor-default"
                                     : isMine
-                                    ? "border-[#3797f0] bg-[#3797f0]/20 text-white hover:bg-[#3797f0]/30"
-                                    : "border-neutral-700 bg-[#262626] text-white hover:bg-neutral-700"
+                                    ? "border-sky-400/30 bg-sky-500/15 text-white hover:bg-sky-500/25"
+                                    : "border-white/10 bg-[#16161c] text-white hover:bg-white/[0.08]"
                                 }`}
                               >
                                 <span className="flex h-6 w-6 items-center justify-center rounded-full border border-current text-[10px]">
@@ -1738,12 +1843,12 @@ export function MessengerApp({
                                 </span>
                               </button>
                             ) : (
-                              <div className="relative overflow-hidden rounded-2xl border border-neutral-800 bg-[#121212]">
+                              <div className="relative overflow-hidden rounded-[22px] border border-white/10 bg-[#121218] shadow-lg">
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
                                   src={msg.body}
                                   alt="Shared media"
-                                  className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover transition ${
+                                  className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover transition duration-300 ${
                                     shouldBlurImage ? "blur-2xl scale-105" : ""
                                   }`}
                                 />
@@ -1756,26 +1861,16 @@ export function MessengerApp({
                                         [msg.id]: true,
                                       }))
                                     }
-                                    className="absolute inset-0 flex flex-col items-center justify-center bg-black/50 text-xs font-semibold text-white"
+                                    className="absolute inset-0 flex flex-col items-center justify-center bg-black/45 backdrop-blur-sm text-xs font-semibold text-white"
                                   >
-                                    <EyeOff className="h-5 w-5 mb-1" />
-                                    Tap to view photo
+                                    <EyeOff className="h-5 w-5 mb-1.5" />
+                                    Tap to reveal photo
                                   </button>
                                 )}
                               </div>
                             )
                           ) : msg.msgType === "audio" ? (
-                            <div
-                              className={`rounded-3xl px-3 py-2 ${
-                                isMine ? "bg-[#3797f0]" : "bg-[#262626]"
-                              }`}
-                            >
-                              <audio
-                                controls
-                                src={msg.body}
-                                className="h-8 w-52 sm:w-60"
-                              />
-                            </div>
+                            <VoiceMessagePlayer src={msg.body} isMine={isMine} />
                           ) : (
                             <div
                               onDoubleClick={() =>
@@ -1784,12 +1879,12 @@ export function MessengerApp({
                                   emoji: "❤️",
                                 })
                               }
-                              className={`rounded-3xl px-4 py-2.5 text-sm leading-relaxed cursor-pointer ${
+                              className={`px-4 py-2.5 text-sm leading-relaxed cursor-pointer transition ${
                                 msg.vanish
-                                  ? "border border-dashed border-neutral-600 bg-[#161622] text-neutral-100"
+                                  ? "rounded-[22px] border border-dashed border-violet-400/35 bg-violet-950/35 text-zinc-100"
                                   : isMine
-                                  ? "bg-[#3797f0] text-white"
-                                  : "bg-[#262626] text-neutral-100"
+                                  ? "rounded-[22px] rounded-br-[6px] bg-gradient-to-br from-[#3b9eff] via-[#2b7fff] to-[#5b5ce6] text-white shadow-[0_6px_22px_rgba(43,127,255,0.22)]"
+                                  : "rounded-[22px] rounded-bl-[6px] bg-[#16161c] border border-white/[0.07] text-zinc-100"
                               }`}
                             >
                               <p className="whitespace-pre-wrap break-words">
@@ -1816,10 +1911,9 @@ export function MessengerApp({
                             </div>
                           )}
 
-                          {/* Overlapping Reaction Pill */}
                           {hasReactions && (
                             <div
-                              className={`absolute -bottom-3 flex items-center gap-1 rounded-full border-2 border-black bg-[#262626] px-2 py-0.5 text-xs ${
+                              className={`absolute -bottom-3 flex items-center gap-1 rounded-full border border-white/10 bg-[#1c1c24] px-2 py-0.5 text-xs shadow-lg ${
                                 isMine ? "right-2" : "left-2"
                               }`}
                             >
@@ -1837,7 +1931,7 @@ export function MessengerApp({
                                   >
                                     <span>{emoji}</span>
                                     {users.length > 1 && (
-                                      <span className="text-[10px] text-neutral-300">
+                                      <span className="text-[10px] text-zinc-300">
                                         {users.length}
                                       </span>
                                     )}
@@ -1848,7 +1942,7 @@ export function MessengerApp({
                           )}
                         </div>
 
-                        {/* Hover Actions */}
+                        {/* Subtle Hover Actions */}
                         <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition pb-1">
                           <button
                             type="button"
@@ -1858,7 +1952,7 @@ export function MessengerApp({
                               )
                             }
                             title="React"
-                            className="rounded-full p-1 text-neutral-500 hover:bg-neutral-900 hover:text-neutral-200"
+                            className="rounded-full p-1.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 transition"
                           >
                             <Smile className="h-3.5 w-3.5" />
                           </button>
@@ -1877,7 +1971,7 @@ export function MessengerApp({
                               })
                             }
                             title="Reply"
-                            className="rounded-full p-1 text-neutral-500 hover:bg-neutral-900 hover:text-neutral-200"
+                            className="rounded-full p-1.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 transition"
                           >
                             <CornerUpLeft className="h-3.5 w-3.5" />
                           </button>
@@ -1888,7 +1982,7 @@ export function MessengerApp({
                                 setEditingMsg({ id: msg.id, text: msg.body })
                               }
                               title="Edit"
-                              className="rounded-full p-1 text-neutral-500 hover:bg-neutral-900 hover:text-neutral-200"
+                              className="rounded-full p-1.5 text-zinc-500 hover:bg-white/[0.08] hover:text-zinc-200 transition"
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
@@ -1902,7 +1996,7 @@ export function MessengerApp({
                                 })
                               }
                               title="Unsend"
-                              className="rounded-full p-1 text-neutral-500 hover:bg-neutral-900 hover:text-rose-400"
+                              className="rounded-full p-1.5 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 transition"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1910,29 +2004,28 @@ export function MessengerApp({
                         </div>
                       </div>
 
-                      {/* Timestamp + Edited + Seen + Countdown */}
                       <div
-                        className={`mt-1 flex items-center gap-2 text-[10px] text-neutral-500 ${
+                        className={`mt-1 flex items-center gap-2 text-[10px] text-zinc-500 ${
                           isMine ? "mr-1" : "ml-9"
                         } ${hasReactions ? "mt-2.5" : ""}`}
                       >
                         <span>{formatTime(msg.createdAt)}</span>
                         {msg.isEdited && <span>· Edited</span>}
                         {remainingMs !== null && (
-                          <span className="inline-flex items-center gap-0.5 text-neutral-400">
+                          <span className="inline-flex items-center gap-0.5 text-zinc-400 font-mono">
                             <Timer className="h-2.5 w-2.5" />
                             {formatCountdown(remainingMs)}
                           </span>
                         )}
                         {msg.id === lastSeenMessageId && (
-                          <span className="text-neutral-400 font-medium">
+                          <span className="text-zinc-400 font-medium">
                             · Seen
                           </span>
                         )}
                       </div>
 
                       {openReactionFor === msg.id && (
-                        <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-neutral-800 bg-[#262626] px-2.5 py-1 shadow-xl">
+                        <div className="mt-1 inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#181820] px-2.5 py-1 shadow-2xl">
                           {QUICK_REACTIONS.map((emoji) => (
                             <button
                               key={emoji}
@@ -1957,10 +2050,10 @@ export function MessengerApp({
 
                 {typingNames.length > 0 && (
                   <div className="flex items-center gap-2 pt-1">
-                    <div className="rounded-3xl bg-[#262626] px-4 py-2.5 text-xs text-neutral-300 flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-neutral-400 animate-bounce" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-neutral-400 animate-bounce [animation-delay:150ms]" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-neutral-400 animate-bounce [animation-delay:300ms]" />
+                    <div className="rounded-[20px] bg-[#16161c] border border-white/[0.06] px-4 py-2.5 text-xs text-zinc-300 flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:150ms]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:300ms]" />
                     </div>
                   </div>
                 )}
@@ -1969,24 +2062,23 @@ export function MessengerApp({
               </div>
             </main>
 
-            {/* Bottom: Request Accept Bar OR Instagram DM Composer */}
+            {/* Bottom: Request Accept Bar OR Floating Glass Pill Composer */}
             {isPendingIncomingRequest && activeDm ? (
-              <div className="border-t border-neutral-800 bg-[#0d0d0d] p-4 text-center space-y-3">
+              <div className="border-t border-white/[0.07] bg-[#0c0c11]/95 backdrop-blur-xl p-4 text-center space-y-3">
                 <div>
                   <p className="text-sm font-semibold text-white">
                     Accept message request from @{activeDm.peer.username}?
                   </p>
-                  <p className="text-xs text-neutral-400 mt-0.5">
-                    They won&apos;t see your Online or Seen status until you
-                    accept.
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Your Online and Seen status stay hidden until you accept.
                   </p>
                 </div>
-                <div className="mx-auto flex max-w-md gap-2">
+                <div className="mx-auto flex max-w-md gap-2.5">
                   <button
                     onClick={() =>
                       socket.emit("dm:accept", { threadId: activeDm.threadId })
                     }
-                    className="flex-1 rounded-xl bg-[#0095f6] py-2 text-xs font-semibold text-white hover:bg-[#1877f2]"
+                    className="flex-1 rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-2.5 text-xs font-semibold text-white shadow-md shadow-sky-500/20"
                   >
                     Accept
                   </button>
@@ -1998,7 +2090,7 @@ export function MessengerApp({
                       setActiveScope(null);
                       setActiveDm(null);
                     }}
-                    className="flex-1 rounded-xl bg-[#262626] py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-700"
+                    className="flex-1 rounded-2xl bg-white/[0.08] py-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.14]"
                   >
                     Delete
                   </button>
@@ -2009,33 +2101,33 @@ export function MessengerApp({
                         username: activeDm.peer.username,
                       })
                     }
-                    className="flex-1 rounded-xl bg-rose-600/20 border border-rose-500/30 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-600/30"
+                    className="flex-1 rounded-2xl bg-rose-500/15 border border-rose-500/30 py-2.5 text-xs font-semibold text-rose-400 hover:bg-rose-500/25"
                   >
                     Report
                   </button>
                 </div>
               </div>
             ) : (
-              <footer className="px-4 py-3 bg-black">
+              <footer className="px-4 py-3 bg-gradient-to-t from-[#050507] via-[#050507]/95 to-transparent">
                 <form
                   onSubmit={handleFormSubmit}
                   className="mx-auto max-w-3xl space-y-2"
                 >
                   {replyTarget && (
-                    <div className="flex items-center justify-between border-t border-neutral-800 pt-2 px-2 text-xs">
+                    <div className="flex items-center justify-between rounded-2xl bg-white/[0.04] border border-white/[0.07] px-3.5 py-2 text-xs">
                       <div className="min-w-0">
-                        <span className="text-neutral-400">Replying to </span>
+                        <span className="text-zinc-400">Replying to </span>
                         <span className="font-semibold text-white">
                           @{replyTarget.senderUsername}
                         </span>
-                        <p className="truncate text-neutral-400">
+                        <p className="truncate text-zinc-400">
                           {replyTarget.snippet}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setReplyTarget(null)}
-                        className="text-neutral-400 hover:text-white"
+                        className="text-zinc-400 hover:text-white"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -2043,21 +2135,21 @@ export function MessengerApp({
                   )}
 
                   {editingMsg && (
-                    <div className="flex items-center justify-between border-t border-neutral-800 pt-2 px-2 text-xs">
-                      <span className="text-[#0095f6] font-semibold">
+                    <div className="flex items-center justify-between rounded-2xl bg-sky-500/10 border border-sky-500/25 px-3.5 py-2 text-xs">
+                      <span className="text-[#38a1ff] font-semibold">
                         Editing message
                       </span>
                       <button
                         type="button"
                         onClick={() => setEditingMsg(null)}
-                        className="text-neutral-400 hover:text-white"
+                        className="text-zinc-400 hover:text-white"
                       >
                         Cancel
                       </button>
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 rounded-full border border-neutral-700/90 bg-black px-3 py-1.5 focus-within:border-neutral-500 transition">
+                  <div className="flex items-center gap-2 rounded-[28px] border border-white/[0.1] bg-[#101016]/90 backdrop-blur-2xl px-3.5 py-2 shadow-[0_10px_35px_rgba(0,0,0,0.45)] focus-within:border-white/25 transition">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -2066,37 +2158,39 @@ export function MessengerApp({
                       className="hidden"
                     />
 
-                    {/* Photo + View Once Toggle */}
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       title="Send photo"
-                      className="rounded-full p-1.5 text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                      className="rounded-full p-1.5 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
                     >
                       <ImageIcon className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setViewOnceNextPhoto((v) => !v)}
-                      title="Toggle View-Once for next photo"
+                      title="View-once mode for next photo"
                       className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
                         viewOnceNextPhoto
-                          ? "border-[#0095f6] bg-[#0095f6] text-white"
-                          : "border-neutral-700 text-neutral-400 hover:text-white"
+                          ? "border-[#0095f6] bg-[#0095f6] text-white shadow shadow-sky-500/30"
+                          : "border-white/15 text-zinc-400 hover:text-white"
                       }`}
                     >
                       1
                     </button>
 
-                    {/* Voice Note Recorder */}
                     <button
                       type="button"
                       onClick={toggleVoiceRecord}
-                      title={isRecording ? "Stop & send voice note" : "Record voice note"}
+                      title={
+                        isRecording
+                          ? "Stop & send voice note"
+                          : "Record voice note"
+                      }
                       className={`rounded-full p-1.5 transition ${
                         isRecording
                           ? "bg-rose-600 text-white animate-pulse"
-                          : "text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                          : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"
                       }`}
                     >
                       {isRecording ? (
@@ -2106,17 +2200,24 @@ export function MessengerApp({
                       )}
                     </button>
 
-                    {/* Auto-delete timer */}
                     <select
                       value={selectedTtl}
                       onChange={(e) => setSelectedTtl(Number(e.target.value))}
                       title="Auto-delete timer"
-                      className="rounded-full bg-[#262626] px-2 py-1 text-[11px] text-neutral-200 focus:outline-none cursor-pointer"
+                      className="rounded-full bg-white/[0.07] px-2.5 py-1 text-[11px] text-zinc-200 focus:outline-none cursor-pointer"
                     >
-                      <option value={0}>⏱ Off</option>
-                      <option value={30}>30s</option>
-                      <option value={300}>5m</option>
-                      <option value={3600}>1h</option>
+                      <option value={0} className="bg-[#16161c]">
+                        ⏱ Off
+                      </option>
+                      <option value={30} className="bg-[#16161c]">
+                        30s
+                      </option>
+                      <option value={300} className="bg-[#16161c]">
+                        5m
+                      </option>
+                      <option value={3600} className="bg-[#16161c]">
+                        1h
+                      </option>
                     </select>
 
                     <input
@@ -2133,15 +2234,15 @@ export function MessengerApp({
                       placeholder={
                         isRecording ? "Recording voice note..." : "Message..."
                       }
-                      className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-neutral-500 focus:outline-none"
+                      className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
                     />
 
                     {(editingMsg ? editingMsg.text : draft).trim() ? (
                       <button
                         type="submit"
-                        className="px-2 text-sm font-semibold text-[#0095f6] hover:text-white transition"
+                        className="rounded-full bg-gradient-to-r from-[#0095f6] to-[#3b82f6] px-4 py-1.5 text-xs font-semibold text-white shadow shadow-sky-500/25 hover:brightness-110 transition"
                       >
-                        {editingMsg ? <Check className="h-5 w-5" /> : "Send"}
+                        {editingMsg ? <Check className="h-4 w-4" /> : "Send"}
                       </button>
                     ) : (
                       <button
@@ -2150,7 +2251,7 @@ export function MessengerApp({
                           sendPayload({ msgType: "text", body: "❤️" })
                         }
                         title="Send heart"
-                        className="p-1 text-neutral-200 hover:text-rose-500 transition"
+                        className="p-1.5 text-zinc-300 hover:text-rose-500 transition"
                       >
                         <Heart className="h-5 w-5" />
                       </button>
@@ -2163,35 +2264,36 @@ export function MessengerApp({
         )}
       </div>
 
-      {/* Right Instagram "Details" Drawer */}
+      {/* Right Frosted Glass "Details & Safety" Drawer */}
       {detailsOpen && (
         <div className="fixed inset-0 z-40 flex justify-end">
           <div
-            className="fixed inset-0 bg-black/65"
+            className="fixed inset-0 bg-black/65 backdrop-blur-sm"
             onClick={() => setDetailsOpen(false)}
           />
-          <aside className="relative z-50 flex h-full w-80 max-w-[85vw] flex-col border-l border-neutral-800 bg-black text-neutral-100">
-            <div className="flex h-16 items-center justify-between border-b border-neutral-800 px-5">
-              <span className="text-base font-bold text-white">
+          <aside className="relative z-50 flex h-full w-80 max-w-[88vw] flex-col border-l border-white/[0.08] bg-[#0b0b10]/95 backdrop-blur-2xl text-zinc-100 shadow-2xl">
+            <div className="flex h-[68px] items-center justify-between border-b border-white/[0.07] px-5">
+              <span className="text-base font-bold tracking-tight text-white">
                 Details &amp; Safety
               </span>
               <button
                 onClick={() => setDetailsOpen(false)}
-                className="text-neutral-400 hover:text-white"
+                className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-neutral-900">
-              <div className="p-5 space-y-4">
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {/* Grouped Privacy Card */}
+              <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-4 space-y-4">
                 {activeDm && activeDm.status === "accepted" && (
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <div className="text-sm font-medium text-white">
                         Vanish Mode
                       </div>
-                      <div className="text-xs text-neutral-400">
+                      <div className="text-xs text-zinc-400">
                         Disappears when turned off
                       </div>
                     </div>
@@ -2212,7 +2314,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Auto-hide on tab switch
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Blur when switching windows
                     </div>
                   </div>
@@ -2227,7 +2329,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Safe photo blur
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Blur images from strangers
                     </div>
                   </div>
@@ -2242,7 +2344,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Clean language filter
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Mask offensive words
                     </div>
                   </div>
@@ -2257,7 +2359,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Copy protection
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Disable selecting text
                     </div>
                   </div>
@@ -2272,7 +2374,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Message sounds
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Gentle chime on message
                     </div>
                   </div>
@@ -2287,7 +2389,7 @@ export function MessengerApp({
                     <div className="text-sm font-medium text-white">
                       Private alerts
                     </div>
-                    <div className="text-xs text-neutral-400">
+                    <div className="text-xs text-zinc-400">
                       Hides text in notifications
                     </div>
                   </div>
@@ -2298,7 +2400,8 @@ export function MessengerApp({
                 </div>
               </div>
 
-              <div className="p-5 space-y-3 text-sm">
+              {/* Grouped Tools Card */}
+              <div className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-4 space-y-3.5 text-sm">
                 <button
                   onClick={() => {
                     setDetailsOpen(false);
@@ -2310,7 +2413,7 @@ export function MessengerApp({
                     <ShieldAlert className="h-4 w-4 text-[#0095f6]" />
                     <span>4-Digit App Lock</span>
                   </span>
-                  <span className="text-xs text-neutral-400">
+                  <span className="text-xs text-zinc-400">
                     {appPin ? "ON" : "OFF"}
                   </span>
                 </button>
@@ -2320,15 +2423,15 @@ export function MessengerApp({
                     setDetailsOpen(false);
                     setShareLinkOpen(true);
                   }}
-                  className="flex w-full items-center gap-2.5 text-[#0095f6] hover:opacity-80"
+                  className="flex w-full items-center gap-2.5 text-[#38a1ff] hover:opacity-80"
                 >
                   <Link2 className="h-4 w-4" />
-                  <span>Share My /u/{currentUser.username} Link</span>
+                  <span>Share /u/{currentUser.username} Link</span>
                 </button>
               </div>
 
               {activePeer && (
-                <div className="p-5 space-y-3 text-sm">
+                <div className="rounded-2xl border border-rose-500/20 bg-rose-500/[0.04] p-4 space-y-3 text-sm">
                   <button
                     onClick={() => {
                       socket.emit("safety:block", {
@@ -2358,21 +2461,19 @@ export function MessengerApp({
                 </div>
               )}
 
-              <div className="p-5">
-                <button
-                  onClick={onLogout}
-                  className="flex w-full items-center gap-2.5 text-sm font-semibold text-rose-500 hover:opacity-80"
-                >
-                  <LogOut className="h-4 w-4" />
-                  <span>Log Out</span>
-                </button>
-              </div>
+              <button
+                onClick={onLogout}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.04] py-3 text-xs font-semibold text-rose-400 hover:bg-white/[0.08] transition"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Log Out</span>
+              </button>
             </div>
           </aside>
         </div>
       )}
 
-      {/* Safety & Feature Modals */}
+      {/* Modals */}
       <ShareLinkModal
         open={shareLinkOpen}
         onClose={() => setShareLinkOpen(false)}

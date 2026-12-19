@@ -10,6 +10,7 @@ import {
   Link2,
   Lock,
   ShieldAlert,
+  Sparkles,
   X,
 } from "lucide-react";
 import { inspectExternalLink } from "@/lib/safety";
@@ -44,64 +45,64 @@ export function ShareLinkModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-[#262626] border border-neutral-800 overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between border-b border-neutral-700/70 px-4 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+      <div className="animate-soft-pop w-full max-w-sm rounded-3xl bg-[#131319]/95 border border-white/10 overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.8)]">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
           <span className="w-5" />
-          <h3 className="text-sm font-semibold text-white">
+          <h3 className="text-sm font-semibold text-white tracking-tight">
             Your Private Chat Link
           </h3>
           <button
             onClick={onClose}
-            className="text-neutral-400 hover:text-white"
+            className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white transition"
             aria-label="Close"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
-            <div className="flex h-full w-full items-center justify-center rounded-full bg-[#262626]">
-              <Link2 className="h-5 w-5 text-white" />
+        <div className="p-6 space-y-4 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px] shadow-lg shadow-pink-500/15">
+            <div className="flex h-full w-full items-center justify-center rounded-[14px] bg-[#131319]">
+              <Link2 className="h-6 w-6 text-white" />
             </div>
           </div>
 
           <div>
-            <p className="text-xs text-neutral-300 leading-relaxed">
-              Share this link in your{" "}
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Add this link to your{" "}
               <span className="font-semibold text-white">
-                Instagram Bio / Story
-              </span>{" "}
-              or WhatsApp. Anyone who taps it lands in your{" "}
-              <span className="font-semibold text-white">Message Requests</span>{" "}
-              safely.
+                Instagram Bio or Story
+              </span>
+              . New people land safely in your{" "}
+              <span className="font-semibold text-white">Requests</span> tab
+              first.
             </p>
             {isGuest && (
-              <p className="mt-2 text-[11px] text-amber-400">
-                Tip: Sign up with a permanent username so your link stays yours
-                forever.
+              <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-500/10 border border-amber-500/20 px-3 py-1 text-[11px] text-amber-300">
+                <Sparkles className="h-3 w-3" />
+                Sign up to keep this link permanently
               </p>
             )}
           </div>
 
-          <div className="rounded-xl bg-[#121212] border border-neutral-800 px-3 py-2.5 text-xs font-mono text-neutral-200 break-all">
+          <div className="rounded-2xl bg-black/60 border border-white/[0.08] px-3.5 py-3 text-xs font-mono text-zinc-200 break-all">
             {personalUrl}
           </div>
 
           <button
             onClick={copyLink}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0095f6] py-2.5 text-sm font-semibold text-white hover:bg-[#1877f2] transition"
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-3 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 hover:brightness-110 transition"
           >
             {copied ? (
               <>
                 <Check className="h-4 w-4" />
-                Link Copied!
+                Copied to Clipboard
               </>
             ) : (
               <>
                 <Copy className="h-4 w-4" />
-                Copy Link
+                Copy Private Link
               </>
             )}
           </button>
@@ -122,16 +123,19 @@ export function ViewOnceModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/95 p-4 select-none"
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/95 backdrop-blur-xl p-4 select-none"
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="flex w-full max-w-lg items-center justify-between mb-3">
-        <span className="rounded-full bg-[#262626] px-3 py-1 text-xs font-medium text-neutral-200">
+      <div className="flex w-full max-w-lg items-center justify-between mb-4">
+        <span className="inline-flex items-center gap-2 rounded-full bg-white/10 border border-white/10 px-3.5 py-1.5 text-xs font-medium text-white">
+          <span className="flex h-4 w-4 items-center justify-center rounded-full border border-white/60 text-[9px] font-bold">
+            1
+          </span>
           View Once Photo
         </span>
         <button
           onClick={onClose}
-          className="rounded-full bg-[#262626] p-2 text-white hover:bg-neutral-700"
+          className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20 transition"
           aria-label="Close photo"
         >
           <X className="h-5 w-5" />
@@ -142,10 +146,10 @@ export function ViewOnceModal({
         src={imageUrl}
         alt="View once media"
         draggable={false}
-        className="max-h-[75vh] max-w-full rounded-2xl object-contain pointer-events-none"
+        className="max-h-[75vh] max-w-full rounded-3xl object-contain pointer-events-none shadow-2xl border border-white/10"
       />
-      <p className="mt-3 text-xs text-neutral-400">
-        This photo disappears as soon as you close it.
+      <p className="mt-4 text-xs text-zinc-400">
+        This photo vanishes permanently once closed.
       </p>
     </div>
   );
@@ -171,27 +175,27 @@ export function ReportModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-[#262626] border border-neutral-800 overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between border-b border-neutral-700/70 px-4 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+      <div className="animate-soft-pop w-full max-w-sm rounded-3xl bg-[#131319]/95 border border-white/10 overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
           <span className="w-5" />
           <h3 className="text-sm font-semibold text-white">
             Report @{targetUsername}
           </h3>
           <button
             onClick={onClose}
-            className="text-neutral-400 hover:text-white"
+            className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="p-5 space-y-3">
-          <div className="flex items-center gap-2 text-xs text-neutral-300">
+          <div className="flex items-center gap-2.5 rounded-2xl bg-rose-500/10 border border-rose-500/20 p-3 text-xs text-rose-200">
             <Flag className="h-4 w-4 text-rose-400 shrink-0" />
             <span>
-              Reporting also blocks this person immediately so they cannot
-              contact you again.
+              Reporting also blocks this person immediately so they cannot reach
+              you again.
             </span>
           </div>
 
@@ -201,10 +205,10 @@ export function ReportModal({
                 key={r}
                 type="button"
                 onClick={() => setReason(r)}
-                className={`w-full rounded-xl px-3.5 py-2.5 text-left text-xs font-medium border transition ${
+                className={`w-full rounded-2xl px-4 py-3 text-left text-xs font-medium border transition ${
                   reason === r
-                    ? "border-[#0095f6] bg-[#0095f6]/15 text-white"
-                    : "border-neutral-800 bg-[#121212] text-neutral-300 hover:border-neutral-700"
+                    ? "border-[#0095f6]/60 bg-[#0095f6]/15 text-white"
+                    : "border-white/[0.06] bg-white/[0.03] text-zinc-300 hover:bg-white/[0.06]"
                 }`}
               >
                 {r}
@@ -212,16 +216,16 @@ export function ReportModal({
             ))}
           </div>
 
-          <div className="flex gap-2 pt-2">
+          <div className="flex gap-2.5 pt-2">
             <button
               onClick={onClose}
-              className="flex-1 rounded-xl bg-[#363636] py-2.5 text-xs font-semibold text-white hover:bg-neutral-600"
+              className="flex-1 rounded-2xl bg-white/[0.08] py-2.5 text-xs font-semibold text-white hover:bg-white/[0.14] transition"
             >
               Cancel
             </button>
             <button
               onClick={() => onSubmit(reason)}
-              className="flex-1 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white hover:bg-rose-500"
+              className="flex-1 rounded-2xl bg-rose-600 py-2.5 text-xs font-semibold text-white hover:bg-rose-500 transition shadow-lg shadow-rose-600/20"
             >
               Report &amp; Block
             </button>
@@ -264,15 +268,17 @@ export function PinLockOverlay({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black p-6 text-center">
-      <div className="w-full max-w-xs space-y-5">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#121212] border border-neutral-800 text-white">
-          <Lock className="h-6 w-6" />
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#050507]/95 backdrop-blur-2xl p-6 text-center">
+      <div className="animate-soft-pop w-full max-w-xs space-y-5">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-white/[0.05] border border-white/10 text-white shadow-xl">
+          <Lock className="h-7 w-7" />
         </div>
         <div>
-          <h2 className="text-lg font-bold text-white">Chat Locked</h2>
-          <p className="mt-1 text-xs text-neutral-400">
-            Enter your 4-digit privacy PIN
+          <h2 className="text-lg font-bold text-white tracking-tight">
+            Privacy Lock Active
+          </h2>
+          <p className="mt-1 text-xs text-zinc-400">
+            Enter your 4-digit PIN to unlock messages
           </p>
         </div>
 
@@ -283,16 +289,18 @@ export function PinLockOverlay({
           value={pin}
           onChange={(e) => handleTry(e.target.value)}
           placeholder="••••"
-          className={`w-40 mx-auto block rounded-xl border bg-[#121212] py-3 text-center font-mono text-2xl tracking-[0.5em] text-white focus:outline-none ${
-            err ? "border-rose-500" : "border-neutral-800 focus:border-[#0095f6]"
+          className={`w-44 mx-auto block rounded-2xl border bg-black/60 py-3.5 text-center font-mono text-2xl tracking-[0.5em] text-white focus:outline-none transition ${
+            err
+              ? "border-rose-500 ring-2 ring-rose-500/20"
+              : "border-white/10 focus:border-[#0095f6]"
           }`}
         />
 
-        {err && <p className="text-xs text-rose-400">Wrong PIN. Try again.</p>}
+        {err && <p className="text-xs text-rose-400">Incorrect PIN.</p>}
 
         <button
           onClick={onPanicExit}
-          className="text-xs text-neutral-500 hover:text-rose-400 transition"
+          className="text-xs text-zinc-500 hover:text-rose-400 transition"
         >
           Quick Exit
         </button>
@@ -318,25 +326,25 @@ export function PinSetupModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-xs rounded-2xl bg-[#262626] border border-neutral-800 overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between border-b border-neutral-700/70 px-4 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+      <div className="animate-soft-pop w-full max-w-xs rounded-3xl bg-[#131319]/95 border border-white/10 overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
           <span className="w-5" />
           <h3 className="text-sm font-semibold text-white">4-Digit App Lock</h3>
           <button
             onClick={onClose}
-            className="text-neutral-400 hover:text-white"
+            className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="p-5 space-y-4 text-center">
-          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[#0095f6]/15 text-[#0095f6]">
-            <ShieldAlert className="h-5 w-5" />
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0095f6]/15 text-[#0095f6]">
+            <ShieldAlert className="h-6 w-6" />
           </div>
-          <p className="text-xs text-neutral-300">
-            Lock your messages with a 4-digit PIN when stepping away.
+          <p className="text-xs text-zinc-300 leading-relaxed">
+            Set a 4-digit PIN to lock your screen anytime you step away.
           </p>
 
           <input
@@ -345,8 +353,8 @@ export function PinSetupModal({
             maxLength={4}
             value={pin}
             onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            placeholder="Enter 4 digits"
-            className="w-full rounded-xl border border-neutral-700 bg-[#121212] py-2.5 text-center font-mono text-lg tracking-[0.4em] text-white focus:border-[#0095f6] focus:outline-none"
+            placeholder="••••"
+            className="w-full rounded-2xl border border-white/10 bg-black/60 py-3 text-center font-mono text-xl tracking-[0.45em] text-white focus:border-[#0095f6] focus:outline-none"
           />
 
           <div className="space-y-2">
@@ -357,9 +365,9 @@ export function PinSetupModal({
                 setPin("");
                 onClose();
               }}
-              className="w-full rounded-xl bg-[#0095f6] py-2.5 text-xs font-semibold text-white hover:bg-[#1877f2] disabled:opacity-40"
+              className="w-full rounded-2xl bg-[#0095f6] py-2.5 text-xs font-semibold text-white hover:bg-[#1877f2] disabled:opacity-40 transition"
             >
-              Save 4-Digit Lock
+              Save PIN Lock
             </button>
 
             {hasExistingPin && (
@@ -368,9 +376,9 @@ export function PinSetupModal({
                   onRemovePin();
                   onClose();
                 }}
-                className="w-full rounded-xl bg-neutral-700 py-2.5 text-xs font-semibold text-rose-300 hover:bg-neutral-600"
+                className="w-full rounded-2xl bg-white/[0.08] py-2.5 text-xs font-semibold text-rose-300 hover:bg-white/[0.14] transition"
               >
-                Turn Off App Lock
+                Disable App Lock
               </button>
             )}
           </div>
@@ -391,27 +399,27 @@ export function LinkGuardModal({
   const assessment = inspectExternalLink(url);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-[#262626] border border-neutral-800 overflow-hidden shadow-2xl">
-        <div className="p-5 text-center space-y-3">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
-            <AlertTriangle className="h-5 w-5" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+      <div className="animate-soft-pop w-full max-w-sm rounded-3xl bg-[#131319]/95 border border-white/10 overflow-hidden shadow-2xl">
+        <div className="p-6 text-center space-y-3">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+            <AlertTriangle className="h-6 w-6" />
           </div>
           <h3 className="text-base font-semibold text-white">
-            Leaving Kavach Chat
+            External Link Check
           </h3>
-          <p className="text-xs text-neutral-400">
-            Only open links from people you trust.
+          <p className="text-xs text-zinc-400">
+            Only open links shared by people you trust.
           </p>
 
-          <div className="rounded-xl bg-[#121212] border border-neutral-800 p-3 text-left">
-            <p className="font-mono text-xs text-neutral-200 break-all">
+          <div className="rounded-2xl bg-black/60 border border-white/[0.08] p-3 text-left">
+            <p className="font-mono text-xs text-zinc-200 break-all">
               {assessment.url}
             </p>
           </div>
 
           {assessment.warnings.length > 0 && (
-            <ul className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-left text-xs text-rose-200 space-y-1">
+            <ul className="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-left text-xs text-rose-200 space-y-1">
               {assessment.warnings.map((w) => (
                 <li key={w}>• {w}</li>
               ))}
@@ -419,10 +427,10 @@ export function LinkGuardModal({
           )}
         </div>
 
-        <div className="grid grid-cols-2 border-t border-neutral-700/70 text-sm">
+        <div className="grid grid-cols-2 border-t border-white/[0.07] text-sm">
           <button
             onClick={onClose}
-            className="border-r border-neutral-700/70 py-3 font-medium text-neutral-300 hover:bg-neutral-700/40"
+            className="border-r border-white/[0.07] py-3.5 font-medium text-zinc-300 hover:bg-white/[0.04] transition"
           >
             Cancel
           </button>
@@ -431,7 +439,7 @@ export function LinkGuardModal({
             target="_blank"
             rel="noopener noreferrer nofollow"
             onClick={onClose}
-            className="flex items-center justify-center gap-1.5 py-3 font-semibold text-[#0095f6] hover:bg-neutral-700/40"
+            className="flex items-center justify-center gap-1.5 py-3.5 font-semibold text-[#0095f6] hover:bg-white/[0.04] transition"
           >
             Open
             <ExternalLink className="h-3.5 w-3.5" />
