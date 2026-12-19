@@ -14,6 +14,7 @@ export function AppEntry({
   targetUsername?: string;
 }) {
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [authToken, setAuthToken] = useState<string>("");
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [targetProfile, setTargetProfile] = useState<PublicUser | null>(null);
   const [booting, setBooting] = useState(true);
@@ -79,6 +80,7 @@ export function AppEntry({
               (res: { ok?: boolean; user?: PublicUser }) => {
                 if (active && res?.ok && res.user) {
                   setSocket(s);
+                  setAuthToken(savedToken);
                   setCurrentUser(res.user);
                 } else {
                   localStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -126,6 +128,7 @@ export function AppEntry({
 
       localStorage.setItem(TOKEN_STORAGE_KEY, ack.token);
       setSocket(s);
+      setAuthToken(ack.token);
       setCurrentUser(ack.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Connection failed.");
@@ -139,6 +142,7 @@ export function AppEntry({
     socketRef.current?.disconnect();
     socketRef.current = null;
     setSocket(null);
+    setAuthToken("");
     setCurrentUser(null);
   };
 
@@ -154,6 +158,7 @@ export function AppEntry({
     return (
       <MessengerApp
         socket={socket}
+        authToken={authToken}
         currentUser={currentUser}
         initialDmUsername={targetUsername || null}
         onLogout={handleLogout}

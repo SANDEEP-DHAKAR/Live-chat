@@ -113,13 +113,13 @@ export function ShareLinkModal({
 }
 
 export function ViewOnceModal({
-  imageUrl,
+  media,
   onClose,
 }: {
-  imageUrl: string | null;
+  media: { kind: "image" | "video"; url: string } | null;
   onClose: () => void;
 }) {
-  if (!imageUrl) return null;
+  if (!media) return null;
 
   return (
     <div
@@ -131,25 +131,37 @@ export function ViewOnceModal({
           <span className="flex h-4 w-4 items-center justify-center rounded-full border border-white/60 text-[9px] font-bold">
             1
           </span>
-          View Once Photo
+          View Once {media.kind === "video" ? "Video" : "Photo"}
         </span>
         <button
           onClick={onClose}
           className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20 transition"
-          aria-label="Close photo"
+          aria-label="Close media"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={imageUrl}
-        alt="View once media"
-        draggable={false}
-        className="max-h-[75vh] max-w-full rounded-3xl object-contain pointer-events-none shadow-2xl border border-white/10"
-      />
+      {media.kind === "video" ? (
+        <video
+          src={media.url}
+          controls
+          autoPlay
+          playsInline
+          controlsList="nodownload"
+          className="max-h-[75vh] max-w-full rounded-3xl shadow-2xl border border-white/10 bg-black"
+        />
+      ) : (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={media.url}
+          alt="View once media"
+          draggable={false}
+          className="max-h-[75vh] max-w-full rounded-3xl object-contain pointer-events-none shadow-2xl border border-white/10"
+        />
+      )}
       <p className="mt-4 text-xs text-zinc-400">
-        This photo vanishes permanently once closed.
+        This {media.kind === "video" ? "video" : "photo"} vanishes permanently
+        once closed.
       </p>
     </div>
   );

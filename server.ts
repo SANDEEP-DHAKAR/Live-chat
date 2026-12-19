@@ -10,6 +10,8 @@ import {
   dbDeleteMessage,
   dbDeleteVanishMessagesForScope,
   dbGetBlockRelations,
+  dbGetMediaMeta,
+  dbGetMediaRange,
   dbGetMessageById,
   dbGetMessages,
   dbGetOrCreateDmThread,
@@ -20,6 +22,7 @@ import {
   dbMarkMessageViewedOnce,
   dbMarkMessagesSeen,
   dbPruneExpiredMessages,
+  dbSaveMedia,
   dbSaveMessage,
   dbSearchUsers,
   dbTouchThread,
@@ -189,10 +192,27 @@ function previewTextForMessage(msg: ChatMessage): string {
   if (msg.msgType === "image") {
     return msg.viewOnce ? "Sent a view-once photo" : "Sent a photo";
   }
+  if (msg.msgType === "video") {
+    return msg.viewOnce ? "Sent a view-once video" : "Sent a video";
+  }
   if (msg.msgType === "audio") {
     return "Sent a voice message";
   }
   return msg.body.slice(0, 70);
+}
+
+function signMediaId(id: string): string {
+  return crypto
+    .createHmac("sha256", AUTH_SECRET)
+    .update(`media:${id}`)
+    .digest("base64url");
+}
+
+function verifyMediaSig(id: string, sig: string): boolean {
+  const expected = signMediaId(id);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 async function buildUserDmSummaries(userId: string): Promise<DmThreadSummary[]> {
@@ -274,10 +294,182 @@ app.prepare().then(async () => {
   await initDb();
   AUTH_SECRET = await getOrCreateAuthSecret();
 
-  const httpServer = createServer((req, res) => {
+  const httpServer = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Frame-Options", "DENY");
+
+    const reqUrl = new URL(
+      req.url || "/",
+      `http://${req.headers.host || "localhost"}`
+    );
+
+    if (reqUrl.pathname === "/api/media" && req.method === "POST") {
+      try {
+        const token =
+          typeof req.headers["x-auth-token"] === "string"
+            ? req.headers["x-auth-token"]
+            : "";
+        const userId = verifyToken(token);
+        if (!userId) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "Unauthorized." }));
+          return;
+        }
+
+        const contentType = String(req.headers["content-type"] || "")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+
+        if (
+          !contentType.startsWith("image/") &&
+          !contentType.startsWith("video/")
+        ) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: "Only image and video files are allowed.",
+            })
+          );
+          return;
+        }
+
+        const maxBytes = 25 * 1024 * 1024;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let tooLarge = false;
+
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > maxBytes) {
+            tooLarge = true;
+            break;
+          }
+          chunks.push(buf);
+        }
+
+        if (tooLarge || total === 0) {
+          res.writeHead(tooLarge ? 413 : 400, {
+            "Content-Type": "application/json",
+          });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: tooLarge
+                ? "File exceeds 25 MB limit."
+                : "Empty file upload.",
+            })
+          );
+          return;
+        }
+
+        const mediaId = crypto.randomUUID();
+        const buffer = Buffer.concat(chunks);
+        await dbSaveMedia(mediaId, userId, contentType, buffer);
+        const sig = signMediaId(mediaId);
+
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            url: `/api/media/${mediaId}?sig=${encodeURIComponent(sig)}`,
+          })
+        );
+      } catch (err) {
+        console.error("Media upload error:", err);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Upload failed." }));
+      }
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith("/api/media/") && req.method === "GET") {
+      try {
+        const mediaId = reqUrl.pathname.slice("/api/media/".length);
+        const sig = reqUrl.searchParams.get("sig") || "";
+        if (!mediaId || !verifyMediaSig(mediaId, sig)) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+
+        const meta = await dbGetMediaMeta(mediaId);
+        if (!meta || meta.totalSize <= 0) {
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
+
+        const safeHeaders: Record<string, string> = {
+          "Content-Type": meta.mimeType,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "private, max-age=86400",
+        };
+        if (meta.mimeType.includes("svg")) {
+          safeHeaders["Content-Security-Policy"] = "sandbox";
+        }
+
+        const rangeHeader = req.headers.range;
+        if (rangeHeader) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+          if (!match) {
+            res.writeHead(416, {
+              "Content-Range": `bytes */${meta.totalSize}`,
+            });
+            res.end();
+            return;
+          }
+          const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+          const end = match[2]
+            ? Math.min(meta.totalSize - 1, Number.parseInt(match[2], 10))
+            : meta.totalSize - 1;
+
+          if (start < 0 || start >= meta.totalSize || end < start) {
+            res.writeHead(416, {
+              "Content-Range": `bytes */${meta.totalSize}`,
+            });
+            res.end();
+            return;
+          }
+
+          const slice = await dbGetMediaRange(mediaId, start, end);
+          if (!slice) {
+            res.writeHead(404);
+            res.end("Not Found");
+            return;
+          }
+
+          res.writeHead(206, {
+            ...safeHeaders,
+            "Content-Range": `bytes ${start}-${end}/${meta.totalSize}`,
+            "Content-Length": String(slice.length),
+          });
+          res.end(slice);
+          return;
+        }
+
+        const full = await dbGetMediaRange(mediaId, 0, meta.totalSize - 1);
+        if (!full) {
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
+        res.writeHead(200, {
+          ...safeHeaders,
+          "Content-Length": String(full.length),
+        });
+        res.end(full);
+      } catch (err) {
+        console.error("Media stream error:", err);
+        res.writeHead(500);
+        res.end("Server Error");
+      }
+      return;
+    }
+
     handle(req, res);
   });
 
@@ -869,7 +1061,9 @@ app.prepare().then(async () => {
         const scopeType = data?.scopeType;
         const scopeId = typeof data?.scopeId === "string" ? data.scopeId : "";
         const msgType: MessageKind =
-          data?.msgType === "image" || data?.msgType === "audio"
+          data?.msgType === "image" ||
+          data?.msgType === "video" ||
+          data?.msgType === "audio"
             ? data.msgType
             : "text";
         const body = typeof data?.body === "string" ? data.body : "";
@@ -879,8 +1073,16 @@ app.prepare().then(async () => {
           return;
         }
 
-        if (msgType === "image" && !body.startsWith("data:image/")) {
+        if (
+          msgType === "image" &&
+          !body.startsWith("data:image/") &&
+          !body.startsWith("/api/media/")
+        ) {
           ack?.({ ok: false, error: "Invalid image format." });
+          return;
+        }
+        if (msgType === "video" && !body.startsWith("/api/media/")) {
+          ack?.({ ok: false, error: "Invalid video format." });
           return;
         }
         if (msgType === "audio" && !body.startsWith("data:audio/")) {
@@ -956,7 +1158,9 @@ app.prepare().then(async () => {
                 },
               }
             : {}),
-          viewOnce: msgType === "image" && Boolean(data?.viewOnce),
+          viewOnce:
+            (msgType === "image" || msgType === "video") &&
+            Boolean(data?.viewOnce),
           viewedBy: [],
           vanish,
           isEdited: false,

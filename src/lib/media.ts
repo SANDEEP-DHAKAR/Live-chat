@@ -1,21 +1,89 @@
-export async function compressImageToDataUrl(
-  file: File,
-  maxDim = 880,
-  quality = 0.78
-): Promise<string> {
-  if (!file.type.startsWith("image/")) {
-    throw new Error("Only image files are supported.");
-  }
-  if (file.size > 12 * 1024 * 1024) {
-    throw new Error("Image must be under 12 MB.");
-  }
+const IMAGE_EXTS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "gif",
+  "webp",
+  "bmp",
+  "svg",
+  "avif",
+  "ico",
+  "heic",
+  "heif",
+  "jfif",
+]);
 
+const VIDEO_EXTS = new Set([
+  "mp4",
+  "webm",
+  "mov",
+  "m4v",
+  "mkv",
+  "avi",
+  "3gp",
+  "ogv",
+  "ogg",
+  "mpeg",
+  "mpg",
+]);
+
+const EXT_MIME_MAP: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  jfif: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  avif: "image/avif",
+  ico: "image/x-icon",
+  heic: "image/heic",
+  heif: "image/heif",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  "3gp": "video/3gpp",
+  ogv: "video/ogg",
+  ogg: "video/ogg",
+  mpeg: "video/mpeg",
+  mpg: "video/mpeg",
+};
+
+export function detectMediaType(file: File): {
+  kind: "image" | "video";
+  mimeType: string;
+} | null {
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  if (file.type.startsWith("image/") || IMAGE_EXTS.has(ext)) {
+    return {
+      kind: "image",
+      mimeType: file.type || EXT_MIME_MAP[ext] || "image/jpeg",
+    };
+  }
+  if (file.type.startsWith("video/") || VIDEO_EXTS.has(ext)) {
+    return {
+      kind: "video",
+      mimeType: file.type || EXT_MIME_MAP[ext] || "video/mp4",
+    };
+  }
+  return null;
+}
+
+async function compressLargeRasterImage(
+  file: File,
+  maxDim = 1280,
+  quality = 0.82
+): Promise<Blob> {
   const bitmapUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("Could not read image."));
+      el.onerror = () => reject(new Error("Decode failed"));
       el.src = bitmapUrl;
     });
 
@@ -34,17 +102,73 @@ export async function compressImageToDataUrl(
     canvas.width = Math.max(1, width);
     canvas.height = Math.max(1, height);
     const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas unavailable.");
-
+    if (!ctx) return file;
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", quality);
-    if (dataUrl.length > 420_000) {
-      return canvas.toDataURL("image/jpeg", 0.55);
-    }
-    return dataUrl;
+
+    const outMime =
+      file.type === "image/png" || file.type === "image/webp"
+        ? file.type
+        : "image/jpeg";
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, outMime, quality)
+    );
+    return blob && blob.size < file.size ? blob : file;
+  } catch {
+    return file;
   } finally {
     URL.revokeObjectURL(bitmapUrl);
   }
+}
+
+export async function uploadMediaFile(
+  file: File,
+  authToken: string
+): Promise<{ kind: "image" | "video"; url: string }> {
+  const detected = detectMediaType(file);
+  if (!detected) {
+    throw new Error("Unsupported file. Please pick any image or video.");
+  }
+
+  const maxBytes = 25 * 1024 * 1024; // 25 MB
+  if (file.size > maxBytes) {
+    throw new Error("File is too large (max 25 MB).");
+  }
+
+  let bodyBlob: Blob = file;
+  let mimeType = detected.mimeType;
+
+  // Compress only large non-animated raster images (> 2.5 MB) to keep chats fast
+  if (
+    detected.kind === "image" &&
+    file.size > 2.5 * 1024 * 1024 &&
+    mimeType !== "image/gif" &&
+    mimeType !== "image/svg+xml"
+  ) {
+    const compressed = await compressLargeRasterImage(file);
+    bodyBlob = compressed;
+    if (compressed.type) mimeType = compressed.type;
+  }
+
+  const res = await fetch("/api/media", {
+    method: "POST",
+    headers: {
+      "Content-Type": mimeType,
+      "x-auth-token": authToken,
+    },
+    body: bodyBlob,
+  });
+
+  const json = (await res.json()) as {
+    ok?: boolean;
+    url?: string;
+    error?: string;
+  };
+  if (!res.ok || !json.ok || !json.url) {
+    throw new Error(json.error || "Upload failed.");
+  }
+
+  return { kind: detected.kind, url: json.url };
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {

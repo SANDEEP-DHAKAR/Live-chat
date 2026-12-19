@@ -1,5 +1,5 @@
 export type ChatScopeType = "dm" | "lounge" | "match";
-export type MessageKind = "text" | "image" | "audio";
+export type MessageKind = "text" | "image" | "video" | "audio";
 export type ThreadStatus = "accepted" | "pending" | "declined";
 
 export interface PublicUser {

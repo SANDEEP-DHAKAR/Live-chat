@@ -33,7 +33,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { blobToDataUrl, compressImageToDataUrl } from "@/lib/media";
+import { blobToDataUrl, uploadMediaFile } from "@/lib/media";
 import {
   filterHarassmentText,
   playGentleChime,
@@ -196,6 +196,7 @@ function TogglePill({
 
 interface MessengerAppProps {
   socket: Socket;
+  authToken: string;
   currentUser: PublicUser;
   initialDmUsername?: string | null;
   onLogout: () => void;
@@ -205,6 +206,7 @@ type LeftTab = "chats" | "requests" | "lounge" | "match";
 
 export function MessengerApp({
   socket,
+  authToken,
   currentUser,
   initialDmUsername,
   onLogout,
@@ -240,10 +242,14 @@ export function MessengerApp({
   const [openReactionFor, setOpenReactionFor] = useState<string | null>(null);
 
   const [viewOnceNextPhoto, setViewOnceNextPhoto] = useState(false);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [revealedImages, setRevealedImages] = useState<Record<string, boolean>>(
     {}
   );
-  const [viewOnceModalUrl, setViewOnceModalUrl] = useState<string | null>(null);
+  const [viewOnceMedia, setViewOnceMedia] = useState<{
+    kind: "image" | "video";
+    url: string;
+  } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -845,7 +851,7 @@ export function MessengerApp({
   };
 
   const sendPayload = (payload: {
-    msgType: "text" | "image" | "audio";
+    msgType: "text" | "image" | "video" | "audio";
     body: string;
     viewOnce?: boolean;
   }) => {
@@ -898,15 +904,14 @@ export function MessengerApp({
     setDraft("");
   };
 
-  const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const processSelectedFile = async (file: File) => {
+    if (isUploadingMedia) return;
+    setIsUploadingMedia(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file);
+      const { kind, url } = await uploadMediaFile(file, authToken);
       sendPayload({
-        msgType: "image",
-        body: dataUrl,
+        msgType: kind,
+        body: url,
         viewOnce: viewOnceNextPhoto,
       });
       setViewOnceNextPhoto(false);
@@ -914,13 +919,25 @@ export function MessengerApp({
       setNotices((prev) => [
         ...prev,
         {
-          id: `img-err-${Date.now()}`,
-          text: err instanceof Error ? err.message : "Could not send photo.",
+          id: `media-err-${Date.now()}`,
+          text:
+            err instanceof Error
+              ? err.message
+              : "Could not upload image or video.",
           createdAt: Date.now(),
           severity: "warning",
         },
       ]);
+    } finally {
+      setIsUploadingMedia(false);
     }
+  };
+
+  const handleMediaPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await processSelectedFile(file);
   };
 
   const toggleVoiceRecord = async () => {
@@ -1679,11 +1696,19 @@ export function MessengerApp({
               </div>
             )}
 
-            {/* Messages Area */}
+            {/* Messages Area (supports drag-and-drop image/video) */}
             <main
               className={`relative flex-1 overflow-y-auto px-4 py-5 ${
                 copyGuard ? "select-none" : ""
               }`}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (file && !isPendingIncomingRequest) {
+                  void processSelectedFile(file);
+                }
+              }}
               onContextMenu={(e) => {
                 if (copyGuard) e.preventDefault();
               }}
@@ -1807,7 +1832,7 @@ export function MessengerApp({
                             </div>
                           )}
 
-                          {msg.msgType === "image" ? (
+                          {msg.msgType === "image" || msg.msgType === "video" ? (
                             msg.viewOnce ? (
                               <button
                                 type="button"
@@ -1818,7 +1843,13 @@ export function MessengerApp({
                                     { messageId: msg.id },
                                     (res: { ok?: boolean; body?: string }) => {
                                       if (res?.ok && res.body) {
-                                        setViewOnceModalUrl(res.body);
+                                        setViewOnceMedia({
+                                          kind:
+                                            msg.msgType === "video"
+                                              ? "video"
+                                              : "image",
+                                          url: res.body,
+                                        });
                                       }
                                     }
                                   );
@@ -1838,20 +1869,44 @@ export function MessengerApp({
                                   {!isMine && viewedByMe
                                     ? "Opened"
                                     : isMine
-                                    ? "View-once photo sent"
-                                    : "Tap to view photo"}
+                                    ? `View-once ${
+                                        msg.msgType === "video"
+                                          ? "video"
+                                          : "photo"
+                                      } sent`
+                                    : `Tap to view ${
+                                        msg.msgType === "video"
+                                          ? "video"
+                                          : "photo"
+                                      }`}
                                 </span>
                               </button>
                             ) : (
                               <div className="relative overflow-hidden rounded-[22px] border border-white/10 bg-[#121218] shadow-lg">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={msg.body}
-                                  alt="Shared media"
-                                  className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover transition duration-300 ${
-                                    shouldBlurImage ? "blur-2xl scale-105" : ""
-                                  }`}
-                                />
+                                {msg.msgType === "video" ? (
+                                  <video
+                                    src={msg.body}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className={`max-h-80 max-w-[270px] sm:max-w-sm bg-black transition duration-300 ${
+                                      shouldBlurImage
+                                        ? "blur-2xl scale-105"
+                                        : ""
+                                    }`}
+                                  />
+                                ) : (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={msg.body}
+                                    alt="Shared media"
+                                    className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover transition duration-300 ${
+                                      shouldBlurImage
+                                        ? "blur-2xl scale-105"
+                                        : ""
+                                    }`}
+                                  />
+                                )}
                                 {shouldBlurImage && (
                                   <button
                                     type="button"
@@ -1864,7 +1919,10 @@ export function MessengerApp({
                                     className="absolute inset-0 flex flex-col items-center justify-center bg-black/45 backdrop-blur-sm text-xs font-semibold text-white"
                                   >
                                     <EyeOff className="h-5 w-5 mb-1.5" />
-                                    Tap to reveal photo
+                                    Tap to reveal{" "}
+                                    {msg.msgType === "video"
+                                      ? "video"
+                                      : "photo"}
                                   </button>
                                 )}
                               </div>
@@ -1965,6 +2023,8 @@ export function MessengerApp({
                                 snippet:
                                   msg.msgType === "text"
                                     ? filteredText.slice(0, 70)
+                                    : msg.msgType === "video"
+                                    ? "Video"
                                     : msg.msgType === "image"
                                     ? "Photo"
                                     : "Voice note",
@@ -2153,23 +2213,24 @@ export function MessengerApp({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="image/*"
-                      onChange={handleImagePick}
+                      accept="image/*,video/*,.heic,.heif,.mkv,.mov,.avi,.3gp,.webm,.mp4,.gif,.webp,.svg,.avif"
+                      onChange={handleMediaPick}
                       className="hidden"
                     />
 
                     <button
                       type="button"
+                      disabled={isUploadingMedia}
                       onClick={() => fileInputRef.current?.click()}
-                      title="Send photo"
-                      className="rounded-full p-1.5 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
+                      title="Send any image or video (up to 25 MB)"
+                      className="rounded-full p-1.5 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition disabled:opacity-40"
                     >
                       <ImageIcon className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setViewOnceNextPhoto((v) => !v)}
-                      title="View-once mode for next photo"
+                      title="View-once mode for next photo or video"
                       className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
                         viewOnceNextPhoto
                           ? "border-[#0095f6] bg-[#0095f6] text-white shadow shadow-sky-500/30"
@@ -2232,7 +2293,11 @@ export function MessengerApp({
                           : handleDraftChange(e.target.value)
                       }
                       placeholder={
-                        isRecording ? "Recording voice note..." : "Message..."
+                        isUploadingMedia
+                          ? "Uploading media..."
+                          : isRecording
+                          ? "Recording voice note..."
+                          : "Message..."
                       }
                       className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
                     />
@@ -2482,8 +2547,8 @@ export function MessengerApp({
       />
 
       <ViewOnceModal
-        imageUrl={viewOnceModalUrl}
-        onClose={() => setViewOnceModalUrl(null)}
+        media={viewOnceMedia}
+        onClose={() => setViewOnceMedia(null)}
       />
 
       <ReportModal

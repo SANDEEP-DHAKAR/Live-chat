@@ -34,6 +34,12 @@ const memThreads = new Map<string, StoredThread>();
 const memMessages = new Map<string, ChatMessage>();
 const memBlocks = new Set<string>(); // `${blockerId}::${blockedId}`
 const memConfig = new Map<string, string>();
+const memMedia = new Map<
+  string,
+  { mimeType: string; buffer: Buffer; createdAt: number }
+>();
+
+const MEDIA_CHUNK_SIZE = 512 * 1024; // 512 KB per row (safe for TiDB row limits)
 
 function getSafeDbName(raw: string | undefined): string {
   const cleaned = (raw || "live_chat").replace(/[^a-zA-Z0-9_]/g, "");
@@ -173,6 +179,26 @@ export async function initDb(): Promise<boolean> {
         reported_id VARCHAR(64) NOT NULL,
         reason VARCHAR(255) NOT NULL,
         created_at BIGINT NOT NULL
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS media_files (
+        id VARCHAR(64) PRIMARY KEY,
+        uploader_id VARCHAR(64) NOT NULL,
+        mime_type VARCHAR(128) NOT NULL,
+        total_size INT NOT NULL,
+        chunk_count INT NOT NULL,
+        created_at BIGINT NOT NULL
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS media_chunks (
+        media_id VARCHAR(64) NOT NULL,
+        chunk_index INT NOT NULL,
+        data MEDIUMBLOB NOT NULL,
+        PRIMARY KEY (media_id, chunk_index)
       )
     `);
 
@@ -801,4 +827,105 @@ export async function dbPruneExpiredMessages(): Promise<void> {
       memMessages.delete(id);
     }
   }
+}
+
+export interface MediaMeta {
+  id: string;
+  mimeType: string;
+  totalSize: number;
+  chunkCount: number;
+}
+
+export async function dbSaveMedia(
+  id: string,
+  uploaderId: string,
+  mimeType: string,
+  buffer: Buffer
+): Promise<void> {
+  const totalSize = buffer.length;
+  const chunkCount = Math.max(1, Math.ceil(totalSize / MEDIA_CHUNK_SIZE));
+  const now = Date.now();
+
+  if (pool && dbEnabled) {
+    await pool.query(
+      `INSERT INTO media_files (id, uploader_id, mime_type, total_size, chunk_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, uploaderId, mimeType, totalSize, chunkCount, now]
+    );
+
+    for (let idx = 0; idx < chunkCount; idx += 1) {
+      const start = idx * MEDIA_CHUNK_SIZE;
+      const end = Math.min(totalSize, start + MEDIA_CHUNK_SIZE);
+      const slice = buffer.subarray(start, end);
+      await pool.query(
+        `INSERT INTO media_chunks (media_id, chunk_index, data) VALUES (?, ?, ?)`,
+        [id, idx, slice]
+      );
+    }
+    return;
+  }
+
+  memMedia.set(id, { mimeType, buffer, createdAt: now });
+}
+
+export async function dbGetMediaMeta(id: string): Promise<MediaMeta | null> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, mime_type, total_size, chunk_count FROM media_files WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows.length) return null;
+    return {
+      id: String(rows[0].id),
+      mimeType: String(rows[0].mime_type),
+      totalSize: Number(rows[0].total_size),
+      chunkCount: Number(rows[0].chunk_count),
+    };
+  }
+
+  const entry = memMedia.get(id);
+  if (!entry) return null;
+  return {
+    id,
+    mimeType: entry.mimeType,
+    totalSize: entry.buffer.length,
+    chunkCount: 1,
+  };
+}
+
+export async function dbGetMediaRange(
+  id: string,
+  startByte: number,
+  endByte: number
+): Promise<Buffer | null> {
+  if (pool && dbEnabled) {
+    const startChunk = Math.floor(startByte / MEDIA_CHUNK_SIZE);
+    const endChunk = Math.floor(endByte / MEDIA_CHUNK_SIZE);
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT chunk_index, data FROM media_chunks
+       WHERE media_id = ? AND chunk_index BETWEEN ? AND ?
+       ORDER BY chunk_index ASC`,
+      [id, startChunk, endChunk]
+    );
+    if (!rows.length) return null;
+
+    const pieces: Buffer[] = [];
+    for (const r of rows) {
+      const idx = Number(r.chunk_index);
+      const chunkBuf = Buffer.isBuffer(r.data)
+        ? r.data
+        : Buffer.from(r.data as Uint8Array);
+      const chunkGlobalStart = idx * MEDIA_CHUNK_SIZE;
+      const sliceStart = Math.max(0, startByte - chunkGlobalStart);
+      const sliceEnd = Math.min(chunkBuf.length, endByte - chunkGlobalStart + 1);
+      if (sliceEnd > sliceStart) {
+        pieces.push(chunkBuf.subarray(sliceStart, sliceEnd));
+      }
+    }
+    return Buffer.concat(pieces);
+  }
+
+  const entry = memMedia.get(id);
+  if (!entry) return null;
+  return entry.buffer.subarray(startByte, endByte + 1);
 }
