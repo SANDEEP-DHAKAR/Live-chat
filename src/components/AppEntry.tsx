@@ -203,6 +203,7 @@ export function AppEntry({
         authToken={authToken}
         currentUser={currentUser}
         initialDmUsername={targetUsername || null}
+        onUpdateUser={(u) => setCurrentUser(u)}
         onLogout={handleLogout}
       />
     );

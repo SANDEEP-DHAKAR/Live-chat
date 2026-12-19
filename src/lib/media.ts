@@ -74,7 +74,8 @@ export function detectMediaType(file: File): {
 }
 
 async function compressLargeRasterImage(
-  file: File,
+  file: Blob,
+  mimeType: string,
   maxDim = 1280,
   quality = 0.82
 ): Promise<Blob> {
@@ -106,8 +107,8 @@ async function compressLargeRasterImage(
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
     const outMime =
-      file.type === "image/png" || file.type === "image/webp"
-        ? file.type
+      mimeType === "image/png" || mimeType === "image/webp"
+        ? mimeType
         : "image/jpeg";
 
     const blob = await new Promise<Blob | null>((resolve) =>
@@ -130,22 +131,44 @@ export async function uploadMediaFile(
     throw new Error("Unsupported file. Please pick any image or video.");
   }
 
-  const maxBytes = 25 * 1024 * 1024; // 25 MB
+  const maxBytes = 25 * 1024 * 1024;
   if (file.size > maxBytes) {
     throw new Error("File is too large (max 25 MB).");
   }
 
   let bodyBlob: Blob = file;
-  let mimeType = detected.mimeType;
+  let mimeType = detected.mimeType.toLowerCase();
 
-  // Compress only large non-animated raster images (> 2.5 MB) to keep chats fast
+  // Convert iPhone HEIC/HEIF photos to standard JPEG so all browsers preview them
   if (
     detected.kind === "image" &&
-    file.size > 2.5 * 1024 * 1024 &&
+    (mimeType === "image/heic" || mimeType === "image/heif")
+  ) {
+    try {
+      const heic2any = (await import("heic2any")).default;
+      const converted = await heic2any({
+        blob: file,
+        toType: "image/jpeg",
+        quality: 0.85,
+      });
+      const single = Array.isArray(converted) ? converted[0] : converted;
+      if (single instanceof Blob) {
+        bodyBlob = single;
+        mimeType = "image/jpeg";
+      }
+    } catch {
+      // Fallback: upload original if conversion fails
+    }
+  }
+
+  // Compress large non-animated raster images (> 2 MB) to keep chats snappy
+  if (
+    detected.kind === "image" &&
+    bodyBlob.size > 2 * 1024 * 1024 &&
     mimeType !== "image/gif" &&
     mimeType !== "image/svg+xml"
   ) {
-    const compressed = await compressLargeRasterImage(file);
+    const compressed = await compressLargeRasterImage(bodyBlob, mimeType);
     bodyBlob = compressed;
     if (compressed.type) mimeType = compressed.type;
   }

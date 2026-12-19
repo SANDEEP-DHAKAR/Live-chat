@@ -34,12 +34,14 @@ import {
   dbUpdateMessageReactions,
   dbUpdateThreadStatus,
   dbUpdateThreadVanish,
+  dbUpdateUserProfile,
   getOrCreateAuthSecret,
   initDb,
   toPublicUser,
   type StoredUser,
 } from "./src/lib/db";
 import type {
+  CallType,
   ChatMessage,
   ChatScopeType,
   DmThreadSummary,
@@ -95,6 +97,18 @@ const socketToUser = new Map<string, string>();
 const userSockets = new Map<string, Set<string>>();
 const matchQueue: string[] = [];
 const activeMatches = new Map<string, { user1: string; user2: string }>();
+const activeCalls = new Map<
+  string,
+  {
+    callId: string;
+    callerId: string;
+    calleeId: string;
+    callType: CallType;
+    scopeType: "dm" | "match";
+    scopeId: string;
+    acceptedAt: number | null;
+  }
+>();
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function hashPassword(password: string): string {
@@ -200,6 +214,9 @@ function previewTextForMessage(msg: ChatMessage): string {
   }
   if (msg.msgType === "audio") {
     return "Sent a voice message";
+  }
+  if (msg.msgType === "call") {
+    return msg.body;
   }
   return msg.body.slice(0, 70);
 }
@@ -1978,6 +1995,263 @@ app.prepare().then(async () => {
       }
     );
 
+    socket.on(
+      "user:update-profile",
+      async (
+        data: {
+          displayName?: string;
+          bio?: string;
+          avatarColor?: string;
+          newPassword?: string;
+        },
+        ack?: (res: Record<string, unknown>) => void
+      ) => {
+        try {
+          const userId = socketToUser.get(socket.id);
+          if (!userId) {
+            ack?.({ ok: false, error: "Not signed in." });
+            return;
+          }
+          const user = await dbGetUserById(userId);
+          if (!user) {
+            ack?.({ ok: false, error: "Account not found." });
+            return;
+          }
+          const displayName = sanitizeDisplayName(
+            data?.displayName,
+            user.displayName
+          );
+          const bio =
+            typeof data?.bio === "string"
+              ? data.bio.replace(/[\r\n\t<>]/g, "").trim().slice(0, 140)
+              : user.bio;
+          const avatarColor = sanitizeColor(
+            data?.avatarColor || user.avatarColor
+          );
+
+          let passwordHash: string | undefined;
+          if (typeof data?.newPassword === "string" && data.newPassword.length > 0) {
+            if (data.newPassword.length < 4) {
+              ack?.({
+                ok: false,
+                error: "Password must be at least 4 characters.",
+              });
+              return;
+            }
+            passwordHash = hashPassword(data.newPassword);
+          }
+
+          await dbUpdateUserProfile(userId, {
+            displayName,
+            bio,
+            avatarColor,
+            passwordHash,
+          });
+          const updated = await dbGetUserById(userId);
+          if (updated) {
+            io.emit("dm:refresh");
+            ack?.({ ok: true, user: toPublicUser(updated, true) });
+          }
+        } catch (err) {
+          console.error("Profile update error:", err);
+          ack?.({ ok: false, error: "Could not update profile." });
+        }
+      }
+    );
+
+    async function emitCallLogMessage(call: {
+      callerId: string;
+      calleeId: string;
+      callType: CallType;
+      scopeType: "dm" | "match";
+      scopeId: string;
+      acceptedAt: number | null;
+      statusLabel?: string;
+    }) {
+      const caller = await dbGetUserById(call.callerId);
+      if (!caller) return;
+      const icon = call.callType === "video" ? "📹" : "📞";
+      const label = call.callType === "video" ? "Video call" : "Audio call";
+      let suffix = call.statusLabel || "Ended";
+      if (call.acceptedAt) {
+        const sec = Math.max(1, Math.round((Date.now() - call.acceptedAt) / 1000));
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        suffix = m > 0 ? `${m}m ${s}s` : `${s}s`;
+      }
+      const msg: ChatMessage = {
+        id: crypto.randomUUID(),
+        scopeType: call.scopeType,
+        scopeId: call.scopeId,
+        senderId: caller.id,
+        senderUsername: caller.username,
+        senderColor: caller.avatarColor,
+        msgType: "call",
+        body: `${icon} ${label} · ${suffix}`,
+        viewOnce: false,
+        viewedBy: [],
+        vanish: false,
+        isEdited: false,
+        seenBy: [],
+        reactions: {},
+        createdAt: Date.now(),
+        expiresAt:
+          call.scopeType === "match" ? Date.now() + 3600 * 1000 : null,
+      };
+      await dbSaveMessage(msg);
+      if (call.scopeType === "dm") {
+        await dbTouchThread(call.scopeId);
+        io.to(`user:${call.callerId}`).emit("chat:message", msg);
+        io.to(`user:${call.calleeId}`).emit("chat:message", msg);
+        io.to(`user:${call.callerId}`).emit("dm:refresh");
+        io.to(`user:${call.calleeId}`).emit("dm:refresh");
+      } else {
+        io.to(`match:${call.scopeId}`).emit("chat:message", msg);
+      }
+    }
+
+    socket.on(
+      "call:start",
+      async (
+        data: {
+          targetUserId?: string;
+          callType?: CallType;
+          scopeType?: "dm" | "match";
+          scopeId?: string;
+        },
+        ack?: (res: Record<string, unknown>) => void
+      ) => {
+        const callerId = socketToUser.get(socket.id);
+        const targetUserId =
+          typeof data?.targetUserId === "string" ? data.targetUserId : "";
+        const callType: CallType =
+          data?.callType === "video" ? "video" : "audio";
+        const scopeType = data?.scopeType === "match" ? "match" : "dm";
+        const scopeId = typeof data?.scopeId === "string" ? data.scopeId : "";
+
+        if (!callerId || !targetUserId || !scopeId || callerId === targetUserId) {
+          ack?.({ ok: false, error: "Invalid call target." });
+          return;
+        }
+
+        const { allBlockedEitherWay } = await dbGetBlockRelations(callerId);
+        if (allBlockedEitherWay.has(targetUserId)) {
+          ack?.({ ok: false, error: "Call unavailable." });
+          return;
+        }
+
+        if (scopeType === "dm") {
+          const thread = await dbGetThreadById(scopeId);
+          if (!thread || thread.status !== "accepted") {
+            ack?.({
+              ok: false,
+              error: "Calls are enabled once the message request is accepted.",
+            });
+            return;
+          }
+        }
+
+        if (!isUserOnline(targetUserId)) {
+          ack?.({ ok: false, error: "User is currently offline." });
+          return;
+        }
+
+        const caller = await dbGetUserById(callerId);
+        if (!caller) {
+          ack?.({ ok: false, error: "Caller invalid." });
+          return;
+        }
+
+        const callId = `call_${crypto.randomUUID()}`;
+        activeCalls.set(callId, {
+          callId,
+          callerId,
+          calleeId: targetUserId,
+          callType,
+          scopeType,
+          scopeId,
+          acceptedAt: null,
+        });
+
+        io.to(`user:${targetUserId}`).emit("call:incoming", {
+          callId,
+          callType,
+          scopeType,
+          scopeId,
+          caller: toPublicUser(caller, true),
+        });
+        ack?.({ ok: true, callId });
+      }
+    );
+
+    socket.on("call:accept", (data: { callId?: string }) => {
+      const userId = socketToUser.get(socket.id);
+      const callId = typeof data?.callId === "string" ? data.callId : "";
+      const call = activeCalls.get(callId);
+      if (!userId || !call || call.calleeId !== userId) return;
+
+      call.acceptedAt = Date.now();
+      io.to(`user:${call.callerId}`).emit("call:accepted", { callId });
+    });
+
+    socket.on(
+      "call:reject",
+      async (data: { callId?: string; reason?: string }) => {
+        const userId = socketToUser.get(socket.id);
+        const callId = typeof data?.callId === "string" ? data.callId : "";
+        const call = activeCalls.get(callId);
+        if (!userId || !call) return;
+        if (call.callerId !== userId && call.calleeId !== userId) return;
+
+        activeCalls.delete(callId);
+        const otherId =
+          call.callerId === userId ? call.calleeId : call.callerId;
+        const reason =
+          typeof data?.reason === "string" ? data.reason : "Declined";
+        io.to(`user:${otherId}`).emit("call:rejected", { callId, reason });
+        await emitCallLogMessage({ ...call, statusLabel: reason });
+      }
+    );
+
+    socket.on(
+      "call:signal",
+      (data: { callId?: string; targetUserId?: string; signal?: unknown }) => {
+        const userId = socketToUser.get(socket.id);
+        const callId = typeof data?.callId === "string" ? data.callId : "";
+        const targetId =
+          typeof data?.targetUserId === "string" ? data.targetUserId : "";
+        const call = activeCalls.get(callId);
+        if (!userId || !call || !targetId) return;
+        if (
+          (call.callerId !== userId && call.calleeId !== userId) ||
+          (call.callerId !== targetId && call.calleeId !== targetId)
+        ) {
+          return;
+        }
+        io.to(`user:${targetId}`).emit("call:signal", {
+          callId,
+          fromUserId: userId,
+          signal: data.signal,
+        });
+      }
+    );
+
+    socket.on("call:end", async (data: { callId?: string }) => {
+      const userId = socketToUser.get(socket.id);
+      const callId = typeof data?.callId === "string" ? data.callId : "";
+      const call = activeCalls.get(callId);
+      if (!userId || !call) return;
+      if (call.callerId !== userId && call.calleeId !== userId) return;
+
+      activeCalls.delete(callId);
+      const otherId = call.callerId === userId ? call.calleeId : call.callerId;
+      io.to(`user:${otherId}`).emit("call:ended", { callId });
+      await emitCallLogMessage({
+        ...call,
+        statusLabel: call.acceptedAt ? undefined : "Missed",
+      });
+    });
+
     socket.on("disconnect", () => {
       rateBuckets.delete(socket.id);
       const userId = socketToUser.get(socket.id);
@@ -1998,6 +2272,19 @@ app.prepare().then(async () => {
               io.to(`user:${peerId}`).emit("match:ended", {
                 matchId,
                 reason: "Partner disconnected.",
+              });
+            }
+          }
+
+          for (const [callId, call] of activeCalls.entries()) {
+            if (call.callerId === userId || call.calleeId === userId) {
+              activeCalls.delete(callId);
+              const otherId =
+                call.callerId === userId ? call.calleeId : call.callerId;
+              io.to(`user:${otherId}`).emit("call:ended", { callId });
+              void emitCallLogMessage({
+                ...call,
+                statusLabel: call.acceptedAt ? undefined : "Missed",
               });
             }
           }

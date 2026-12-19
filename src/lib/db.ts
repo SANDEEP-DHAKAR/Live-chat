@@ -391,6 +391,44 @@ export async function dbLinkGoogleAccount(
   }
 }
 
+export async function dbUpdateUserProfile(
+  userId: string,
+  patch: {
+    displayName: string;
+    bio: string;
+    avatarColor: string;
+    passwordHash?: string;
+  }
+): Promise<void> {
+  if (pool && dbEnabled) {
+    if (patch.passwordHash) {
+      await pool.query(
+        `UPDATE users SET display_name = ?, bio = ?, avatar_color = ?, password_hash = ? WHERE id = ?`,
+        [
+          patch.displayName,
+          patch.bio,
+          patch.avatarColor,
+          patch.passwordHash,
+          userId,
+        ]
+      );
+    } else {
+      await pool.query(
+        `UPDATE users SET display_name = ?, bio = ?, avatar_color = ? WHERE id = ?`,
+        [patch.displayName, patch.bio, patch.avatarColor, userId]
+      );
+    }
+    return;
+  }
+  const u = memUsersById.get(userId);
+  if (u) {
+    u.displayName = patch.displayName;
+    u.bio = patch.bio;
+    u.avatarColor = patch.avatarColor;
+    if (patch.passwordHash) u.passwordHash = patch.passwordHash;
+  }
+}
+
 export async function dbGetUserById(id: string): Promise<StoredUser | null> {
   if (pool && dbEnabled) {
     const [rows] = await pool.query<RowDataPacket[]>(

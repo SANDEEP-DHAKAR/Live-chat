@@ -1,19 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
   ExternalLink,
   Flag,
   Link2,
   Lock,
   ShieldAlert,
   Sparkles,
+  UserCog,
   X,
 } from "lucide-react";
 import { inspectExternalLink } from "@/lib/safety";
+import type { PublicUser } from "@/lib/types";
 
 export function ShareLinkModal({
   open,
@@ -457,6 +460,217 @@ export function LinkGuardModal({
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function MediaLightboxModal({
+  url,
+  onClose,
+}: {
+  url: string | null;
+  onClose: () => void;
+}) {
+  if (!url) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/95 backdrop-blur-xl p-4"
+      onClick={onClose}
+    >
+      <div
+        className="flex w-full max-w-3xl items-center justify-end gap-2 mb-3"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <a
+          href={url}
+          download
+          className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 transition"
+        >
+          <Download className="h-4 w-4" />
+          Save
+        </a>
+        <button
+          onClick={onClose}
+          className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20 transition"
+          aria-label="Close lightbox"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt="Full preview"
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[82vh] max-w-full rounded-2xl object-contain shadow-2xl"
+      />
+    </div>
+  );
+}
+
+const PROFILE_COLORS = [
+  "#3797f0",
+  "#e1306c",
+  "#833ab4",
+  "#10b981",
+  "#f59e0b",
+  "#06b6d4",
+];
+
+export function EditProfileModal({
+  open,
+  user,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  user: PublicUser;
+  onClose: () => void;
+  onSave: (patch: {
+    displayName: string;
+    bio: string;
+    avatarColor: string;
+    newPassword?: string;
+  }) => Promise<string | null>;
+}) {
+  const [displayName, setDisplayName] = useState(user.displayName);
+  const [bio, setBio] = useState(user.bio || "");
+  const [avatarColor, setAvatarColor] = useState(user.avatarColor);
+  const [newPassword, setNewPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setDisplayName(user.displayName);
+      setBio(user.bio || "");
+      setAvatarColor(user.avatarColor);
+      setNewPassword("");
+      setError(null);
+    }
+  }, [open, user]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    const err = await onSave({
+      displayName: displayName.trim() || user.username,
+      bio: bio.trim(),
+      avatarColor,
+      ...(newPassword.trim() ? { newPassword: newPassword.trim() } : {}),
+    });
+    setSaving(false);
+    if (err) {
+      setError(err);
+    } else {
+      onClose();
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+      <div className="animate-soft-pop w-full max-w-sm rounded-3xl bg-[#131319]/95 border border-white/10 overflow-hidden shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4">
+          <span className="w-5" />
+          <h3 className="text-sm font-semibold text-white">Edit Profile</h3>
+          <button
+            onClick={onClose}
+            className="rounded-full p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <div className="flex items-center gap-3">
+            <div
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
+              style={{ backgroundColor: avatarColor }}
+            >
+              {user.username.slice(0, 2).toUpperCase()}
+            </div>
+            <div>
+              <div className="text-sm font-bold text-white">
+                @{user.username}
+              </div>
+              <div className="mt-1 flex items-center gap-1.5">
+                {PROFILE_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setAvatarColor(c)}
+                    className={`h-4 w-4 rounded-full transition ${
+                      avatarColor === c
+                        ? "ring-2 ring-white ring-offset-2 ring-offset-[#131319] scale-110"
+                        : "opacity-70 hover:opacity-100"
+                    }`}
+                    style={{ backgroundColor: c }}
+                    aria-label={`Color ${c}`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+              Display Name
+            </label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              maxLength={32}
+              required
+              className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-3.5 py-2.5 text-xs text-white focus:border-[#0095f6] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+              Bio
+            </label>
+            <input
+              type="text"
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              maxLength={140}
+              placeholder="Write a short bio..."
+              className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-3.5 py-2.5 text-xs text-white focus:border-[#0095f6] focus:outline-none"
+            />
+          </div>
+
+          {!user.isGuest && (
+            <div>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                Set / Change Password (optional)
+              </label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={4}
+                placeholder="Min 4 chars (lets you log in with ID+pass)"
+                className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-600 focus:border-[#0095f6] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {error && <p className="text-xs text-rose-400">{error}</p>}
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-2.5 text-xs font-semibold text-white shadow-lg shadow-sky-500/20 hover:brightness-110 disabled:opacity-50"
+          >
+            <UserCog className="h-4 w-4" />
+            {saving ? "Saving..." : "Save Profile"}
+          </button>
+        </form>
       </div>
     </div>
   );

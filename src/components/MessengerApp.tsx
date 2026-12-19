@@ -7,6 +7,7 @@ import {
   Ban,
   Check,
   CornerUpLeft,
+  Download,
   Eye,
   EyeOff,
   Flame,
@@ -19,6 +20,7 @@ import {
   Mic,
   Pause,
   Pencil,
+  Phone,
   Play,
   Search,
   Shield,
@@ -30,7 +32,9 @@ import {
   Square,
   Timer,
   Trash2,
+  UserCog,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { blobToDataUrl, uploadMediaFile } from "@/lib/media";
@@ -40,6 +44,8 @@ import {
   splitTextWithLinks,
 } from "@/lib/safety";
 import type {
+  ActiveCallSession,
+  CallType,
   ChatMessage,
   ChatScopeType,
   DmThreadSummary,
@@ -49,8 +55,11 @@ import type {
   ReplyPreview,
   SecurityNotice,
 } from "@/lib/types";
+import { CallOverlay } from "./CallOverlay";
 import {
+  EditProfileModal,
   LinkGuardModal,
+  MediaLightboxModal,
   PinLockOverlay,
   PinSetupModal,
   ReportModal,
@@ -199,6 +208,7 @@ interface MessengerAppProps {
   authToken: string;
   currentUser: PublicUser;
   initialDmUsername?: string | null;
+  onUpdateUser: (user: PublicUser) => void;
   onLogout: () => void;
 }
 
@@ -209,6 +219,7 @@ export function MessengerApp({
   authToken,
   currentUser,
   initialDmUsername,
+  onUpdateUser,
   onLogout,
 }: MessengerAppProps) {
   const [leftTab, setLeftTab] = useState<LeftTab>("chats");
@@ -246,10 +257,14 @@ export function MessengerApp({
   const [revealedImages, setRevealedImages] = useState<Record<string, boolean>>(
     {}
   );
+  const [brokenMedia, setBrokenMedia] = useState<Record<string, boolean>>({});
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [viewOnceMedia, setViewOnceMedia] = useState<{
     kind: "image" | "video";
     url: string;
   } | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -772,6 +787,25 @@ export function MessengerApp({
       }
     };
 
+    const onIncomingCall = (data: {
+      callId: string;
+      callType: CallType;
+      scopeType: "dm" | "match";
+      scopeId: string;
+      caller: PublicUser;
+    }) => {
+      if (soundEnabled) playGentleChime();
+      setActiveCall({
+        callId: data.callId,
+        callType: data.callType,
+        peer: data.caller,
+        scopeType: data.scopeType,
+        scopeId: data.scopeId,
+        direction: "incoming",
+        status: "ringing",
+      });
+    };
+
     socket.on("chat:message", onMessage);
     socket.on("chat:edited", onEdited);
     socket.on("chat:deleted", onDeleted);
@@ -789,6 +823,7 @@ export function MessengerApp({
     socket.on("chat:typing-state", onTypingState);
     socket.on("chat:notice", onChatNotice);
     socket.on("safety:blocked-user", onBlockedUser);
+    socket.on("call:incoming", onIncomingCall);
 
     return () => {
       socket.off("chat:message", onMessage);
@@ -808,6 +843,7 @@ export function MessengerApp({
       socket.off("chat:typing-state", onTypingState);
       socket.off("chat:notice", onChatNotice);
       socket.off("safety:blocked-user", onBlockedUser);
+      socket.off("call:incoming", onIncomingCall);
     };
   }, [socket, currentUser.id, soundEnabled, browserNotifs, refreshThreads]);
 
@@ -1112,6 +1148,13 @@ export function MessengerApp({
               </button>
             )}
             <button
+              onClick={() => setEditProfileOpen(true)}
+              title="Edit Profile & Password"
+              className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
+            >
+              <UserCog className="h-4 w-4" />
+            </button>
+            <button
               onClick={() => setDetailsOpen(true)}
               title="Settings & Privacy"
               className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
@@ -1248,6 +1291,36 @@ export function MessengerApp({
             <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-1">
               {leftTab === "chats" && (
                 <>
+                  {/* Instagram Active Online Strip */}
+                  {acceptedChats.some((t) => t.peer.online) && (
+                    <div className="flex items-center gap-3 overflow-x-auto px-3 py-2 border-b border-white/[0.05] mb-1">
+                      {acceptedChats
+                        .filter((t) => t.peer.online)
+                        .map((t) => (
+                          <button
+                            key={`active-${t.threadId}`}
+                            onClick={() =>
+                              openDmWithUser({ targetUserId: t.peer.id })
+                            }
+                            className="flex flex-col items-center gap-1 shrink-0 group"
+                          >
+                            <div className="relative rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
+                              <div
+                                className="flex h-11 w-11 items-center justify-center rounded-full text-xs font-bold text-white border-2 border-[#08080c]"
+                                style={{ backgroundColor: t.peer.avatarColor }}
+                              >
+                                {t.peer.username.slice(0, 2).toUpperCase()}
+                              </div>
+                              <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#08080c] bg-emerald-400" />
+                            </div>
+                            <span className="text-[10px] text-zinc-300 max-w-[54px] truncate group-hover:text-white">
+                              {t.peer.username}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
                   {acceptedChats.length === 0 ? (
                     <div className="m-2 rounded-3xl border border-white/[0.06] bg-white/[0.02] p-6 text-center space-y-3">
                       <p className="text-xs text-zinc-400 leading-relaxed">
@@ -1634,6 +1707,103 @@ export function MessengerApp({
                   </button>
                 )}
 
+                {activePeer &&
+                  (activeScope.type === "match" ||
+                    (activeScope.type === "dm" &&
+                      activeDm?.status === "accepted")) && (
+                    <>
+                      <button
+                        onClick={() => {
+                          socket.emit(
+                            "call:start",
+                            {
+                              targetUserId: activePeer.id,
+                              callType: "audio",
+                              scopeType: activeScope.type,
+                              scopeId: activeScope.id,
+                            },
+                            (res: {
+                              ok?: boolean;
+                              callId?: string;
+                              error?: string;
+                            }) => {
+                              if (res?.ok && res.callId) {
+                                setActiveCall({
+                                  callId: res.callId,
+                                  callType: "audio",
+                                  peer: activePeer,
+                                  scopeType: activeScope.type as "dm" | "match",
+                                  scopeId: activeScope.id,
+                                  direction: "outgoing",
+                                  status: "ringing",
+                                });
+                              } else if (res?.error) {
+                                setNotices((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `call-err-${Date.now()}`,
+                                    text: res.error || "Cannot start call.",
+                                    createdAt: Date.now(),
+                                    severity: "warning",
+                                  },
+                                ]);
+                              }
+                            }
+                          );
+                        }}
+                        title="Audio Call"
+                        className="rounded-full p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
+                      >
+                        <Phone className="h-5 w-5" />
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          socket.emit(
+                            "call:start",
+                            {
+                              targetUserId: activePeer.id,
+                              callType: "video",
+                              scopeType: activeScope.type,
+                              scopeId: activeScope.id,
+                            },
+                            (res: {
+                              ok?: boolean;
+                              callId?: string;
+                              error?: string;
+                            }) => {
+                              if (res?.ok && res.callId) {
+                                setActiveCall({
+                                  callId: res.callId,
+                                  callType: "video",
+                                  peer: activePeer,
+                                  scopeType: activeScope.type as "dm" | "match",
+                                  scopeId: activeScope.id,
+                                  direction: "outgoing",
+                                  status: "ringing",
+                                });
+                              } else if (res?.error) {
+                                setNotices((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `call-err-${Date.now()}`,
+                                    text: res.error || "Cannot start call.",
+                                    createdAt: Date.now(),
+                                    severity: "warning",
+                                  },
+                                ]);
+                              }
+                            }
+                          );
+                        }}
+                        title="Video Call"
+                        className="rounded-full p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
+                      >
+                        <Video className="h-5 w-5" />
+                      </button>
+                    </>
+                  )}
+
                 {activeScope.type === "dm" &&
                   activeDm &&
                   activeDm.status === "accepted" && (
@@ -1756,6 +1926,22 @@ export function MessengerApp({
                   }
 
                   const msg = entry.item;
+                  if (msg.msgType === "call") {
+                    return (
+                      <div
+                        key={msg.id}
+                        className="flex justify-center py-1.5 animate-soft-pop"
+                      >
+                        <span className="inline-flex items-center gap-2 rounded-full bg-white/[0.05] border border-white/[0.08] px-4 py-1.5 text-xs text-zinc-300">
+                          <span>{msg.body}</span>
+                          <span className="text-[10px] text-zinc-500">
+                            {formatTime(msg.createdAt)}
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  }
+
                   const isMine = msg.senderId === currentUser.id;
                   const hasReactions = Object.keys(msg.reactions).length > 0;
                   const remainingMs =
@@ -1883,12 +2069,29 @@ export function MessengerApp({
                               </button>
                             ) : (
                               <div className="relative overflow-hidden rounded-[22px] border border-white/10 bg-[#121218] shadow-lg">
-                                {msg.msgType === "video" ? (
+                                {brokenMedia[msg.id] ? (
+                                  <a
+                                    href={msg.body}
+                                    download
+                                    className="flex items-center gap-2.5 px-4 py-3 text-xs font-medium text-zinc-200 hover:bg-white/[0.05]"
+                                  >
+                                    <Download className="h-4 w-4 text-[#38a1ff]" />
+                                    <span>
+                                      Preview unsupported — Tap to download
+                                    </span>
+                                  </a>
+                                ) : msg.msgType === "video" ? (
                                   <video
                                     src={msg.body}
                                     controls
                                     playsInline
                                     preload="metadata"
+                                    onError={() =>
+                                      setBrokenMedia((prev) => ({
+                                        ...prev,
+                                        [msg.id]: true,
+                                      }))
+                                    }
                                     className={`max-h-80 max-w-[270px] sm:max-w-sm bg-black transition duration-300 ${
                                       shouldBlurImage
                                         ? "blur-2xl scale-105"
@@ -1900,7 +2103,18 @@ export function MessengerApp({
                                   <img
                                     src={msg.body}
                                     alt="Shared media"
-                                    className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover transition duration-300 ${
+                                    onClick={() => {
+                                      if (!shouldBlurImage) {
+                                        setLightboxUrl(msg.body);
+                                      }
+                                    }}
+                                    onError={() =>
+                                      setBrokenMedia((prev) => ({
+                                        ...prev,
+                                        [msg.id]: true,
+                                      }))
+                                    }
+                                    className={`max-h-72 max-w-[260px] sm:max-w-xs object-cover cursor-zoom-in transition duration-300 ${
                                       shouldBlurImage
                                         ? "blur-2xl scale-105"
                                         : ""
@@ -2470,6 +2684,17 @@ export function MessengerApp({
                 <button
                   onClick={() => {
                     setDetailsOpen(false);
+                    setEditProfileOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 text-white hover:opacity-80"
+                >
+                  <UserCog className="h-4 w-4 text-[#38a1ff]" />
+                  <span>Edit Profile &amp; Password</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setDetailsOpen(false);
                     setPinSetupOpen(true);
                   }}
                   className="flex w-full items-center justify-between text-white hover:opacity-80"
@@ -2584,6 +2809,55 @@ export function MessengerApp({
         url={pendingExternalUrl}
         onClose={() => setPendingExternalUrl(null)}
       />
+
+      <MediaLightboxModal
+        url={lightboxUrl}
+        onClose={() => setLightboxUrl(null)}
+      />
+
+      <EditProfileModal
+        open={editProfileOpen}
+        user={currentUser}
+        onClose={() => setEditProfileOpen(false)}
+        onSave={async (patch) => {
+          const ack = await new Promise<{
+            ok?: boolean;
+            error?: string;
+            user?: PublicUser;
+          }>((resolve) => {
+            socket.emit("user:update-profile", patch, resolve);
+          });
+          if (!ack?.ok || !ack.user) {
+            return ack?.error || "Could not update profile.";
+          }
+          onUpdateUser(ack.user);
+          return null;
+        }}
+      />
+
+      {activeCall && (
+        <CallOverlay
+          socket={socket}
+          session={activeCall}
+          onUpdateStatus={(status) =>
+            setActiveCall((prev) => (prev ? { ...prev, status } : null))
+          }
+          onClose={(noticeText) => {
+            setActiveCall(null);
+            if (noticeText) {
+              setNotices((prev) => [
+                ...prev,
+                {
+                  id: `call-notice-${Date.now()}`,
+                  text: noticeText,
+                  createdAt: Date.now(),
+                  severity: "info",
+                },
+              ]);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

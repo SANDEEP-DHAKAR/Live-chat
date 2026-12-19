@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "cross-env": "^7.0.3",
+    "heic2any": "^0.0.4",
     "lucide-react": "^0.511.0",
     "mysql2": "^3.27.0",
     "next": "^15.3.0",

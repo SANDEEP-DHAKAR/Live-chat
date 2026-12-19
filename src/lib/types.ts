@@ -1,6 +1,7 @@
 export type ChatScopeType = "dm" | "lounge" | "match";
-export type MessageKind = "text" | "image" | "video" | "audio";
+export type MessageKind = "text" | "image" | "video" | "audio" | "call";
 export type ThreadStatus = "accepted" | "pending" | "declined";
+export type CallType = "audio" | "video";
 
 export interface PublicUser {
   id: string;
@@ -73,4 +74,14 @@ export interface SecurityNotice {
   text: string;
   createdAt: number;
   severity: "info" | "warning";
+}
+
+export interface ActiveCallSession {
+  callId: string;
+  callType: CallType;
+  peer: PublicUser;
+  scopeType: "dm" | "match";
+  scopeId: string;
+  direction: "outgoing" | "incoming";
+  status: "ringing" | "connecting" | "connected";
 }
