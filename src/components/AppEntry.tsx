@@ -17,6 +17,8 @@ export function AppEntry({
   const [authToken, setAuthToken] = useState<string>("");
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [targetProfile, setTargetProfile] = useState<PublicUser | null>(null);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [googleRedirectUri, setGoogleRedirectUri] = useState("");
   const [booting, setBooting] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,8 +39,8 @@ export function AppEntry({
 
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(
-        () => reject(new Error("Connection timed out.")),
-        8000
+        () => reject(new Error("Live server connection timed out.")),
+        10000
       );
       s.once("connect", () => {
         clearTimeout(t);
@@ -56,6 +58,47 @@ export function AppEntry({
     let active = true;
     (async () => {
       try {
+        // Check OAuth providers
+        fetch("/api/auth/providers")
+          .then((r) => r.json())
+          .then(
+            (d: {
+              googleEnabled?: boolean;
+              redirectUri?: string;
+            }) => {
+              if (active) {
+                setGoogleEnabled(Boolean(d.googleEnabled));
+                if (d.redirectUri) setGoogleRedirectUri(d.redirectUri);
+              }
+            }
+          )
+          .catch(() => {});
+
+        // Read Google OAuth callback hash or error
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href);
+          const authErr = url.searchParams.get("auth_error");
+          if (authErr && active) {
+            setError(authErr);
+            url.searchParams.delete("auth_error");
+            window.history.replaceState(null, "", url.pathname + url.search);
+          }
+
+          if (window.location.hash.startsWith("#auth_token=")) {
+            const oauthToken = decodeURIComponent(
+              window.location.hash.slice("#auth_token=".length)
+            );
+            if (oauthToken) {
+              localStorage.setItem(TOKEN_STORAGE_KEY, oauthToken);
+            }
+            window.history.replaceState(
+              null,
+              "",
+              window.location.pathname + window.location.search
+            );
+          }
+        }
+
         const s = await ensureSocket();
         if (!active) return;
 
@@ -91,7 +134,7 @@ export function AppEntry({
           });
         }
       } catch {
-        // Offline or initial connection failed; user can retry via form
+        // Initial connection failed; user can still submit form
       } finally {
         if (active) setBooting(false);
       }
@@ -102,34 +145,51 @@ export function AppEntry({
     };
   }, [ensureSocket, targetUsername]);
 
-  const handleAuthEvent = async (
-    eventName: "auth:login" | "auth:signup" | "auth:guest",
+  const handleHttpAuth = async (
+    endpoint: "/api/auth/login" | "/api/auth/signup" | "/api/auth/guest",
     payload: Record<string, string>
   ) => {
     setError(null);
     setIsSubmitting(true);
     try {
-      const s = await ensureSocket();
-      const ack = await new Promise<{
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = (await res.json()) as {
         ok?: boolean;
         error?: string;
         token?: string;
         user?: PublicUser;
-      }>((resolve) => {
-        s.emit(eventName, payload, (res: Record<string, unknown>) =>
-          resolve(res)
-        );
-      });
+      };
 
-      if (!ack?.ok || !ack.user || !ack.token) {
-        setError(ack?.error || "Could not sign in.");
+      if (!res.ok || !data.ok || !data.token || !data.user) {
+        setError(data.error || "Authentication failed.");
         return;
       }
 
-      localStorage.setItem(TOKEN_STORAGE_KEY, ack.token);
+      const s = await ensureSocket();
+      const resumeAck = await new Promise<{ ok?: boolean; error?: string }>(
+        (resolve) => {
+          s.emit(
+            "auth:resume",
+            { token: data.token },
+            (ack: { ok?: boolean; error?: string }) => resolve(ack)
+          );
+        }
+      );
+
+      if (!resumeAck?.ok) {
+        setError(resumeAck?.error || "Could not connect live chat session.");
+        return;
+      }
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
       setSocket(s);
-      setAuthToken(ack.token);
-      setCurrentUser(ack.user);
+      setAuthToken(data.token);
+      setCurrentUser(data.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Connection failed.");
     } finally {
@@ -148,7 +208,7 @@ export function AppEntry({
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-black flex items-center justify-center text-xs text-neutral-500">
+      <div className="min-h-screen bg-[#050507] flex items-center justify-center text-xs text-zinc-500">
         Loading Kavach...
       </div>
     );
@@ -170,20 +230,23 @@ export function AppEntry({
     <AuthScreen
       targetProfile={targetProfile}
       targetUsernameLabel={targetUsername}
+      googleEnabled={googleEnabled}
+      googleRedirectUri={googleRedirectUri}
       isSubmitting={isSubmitting}
       error={error}
+      onClearError={() => setError(null)}
       onLogin={(username, password) =>
-        void handleAuthEvent("auth:login", { username, password })
+        void handleHttpAuth("/api/auth/login", { username, password })
       }
       onSignup={(username, displayName, password) =>
-        void handleAuthEvent("auth:signup", {
+        void handleHttpAuth("/api/auth/signup", {
           username,
           displayName,
           password,
         })
       }
       onGuest={(displayName) =>
-        void handleAuthEvent("auth:guest", { displayName })
+        void handleHttpAuth("/api/auth/guest", { displayName })
       }
     />
   );

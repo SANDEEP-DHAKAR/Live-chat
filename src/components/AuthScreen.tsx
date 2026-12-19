@@ -11,11 +11,37 @@ import {
 } from "lucide-react";
 import type { PublicUser } from "@/lib/types";
 
+function GoogleLogo() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
+
 interface AuthScreenProps {
   targetProfile?: PublicUser | null;
   targetUsernameLabel?: string;
+  googleEnabled: boolean;
+  googleRedirectUri: string;
   isSubmitting: boolean;
   error: string | null;
+  onClearError: () => void;
   onLogin: (username: string, password: string) => void;
   onSignup: (username: string, displayName: string, password: string) => void;
   onGuest: (displayName: string) => void;
@@ -24,8 +50,11 @@ interface AuthScreenProps {
 export function AuthScreen({
   targetProfile,
   targetUsernameLabel,
+  googleEnabled,
+  googleRedirectUri,
   isSubmitting,
   error,
+  onClearError,
   onLogin,
   onSignup,
   onGuest,
@@ -37,21 +66,41 @@ export function AuthScreen({
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
+  const [showGoogleTip, setShowGoogleTip] = useState(false);
+
+  const handleModeChange = (next: "login" | "signup" | "guest") => {
+    setMode(next);
+    setShowGoogleTip(false);
+    onClearError();
+  };
+
+  const handleGoogleClick = () => {
+    onClearError();
+    if (!googleEnabled) {
+      setShowGoogleTip((v) => !v);
+      return;
+    }
+    const nextPath =
+      typeof window !== "undefined" ? window.location.pathname : "/";
+    window.location.href = `/api/auth/google?next=${encodeURIComponent(
+      nextPath
+    )}`;
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (mode === "login") {
-      onLogin(username, password);
+      onLogin(username.trim(), password);
     } else if (mode === "signup") {
-      onSignup(username, displayName || username, password);
+      onSignup(username.trim(), displayName.trim() || username.trim(), password);
     } else {
-      onGuest(displayName || "Guest");
+      onGuest(displayName.trim() || "Guest");
     }
   };
 
   return (
     <div className="min-h-screen bg-[#050507] text-zinc-100 relative overflow-hidden flex items-center justify-center p-4">
-      {/* Subtle luxury ambient glow */}
+      {/* Ambient glow */}
       <div className="pointer-events-none absolute -top-36 left-1/3 h-80 w-80 rounded-full bg-fuchsia-600/[0.08] blur-[120px]" />
       <div className="pointer-events-none absolute -bottom-36 right-1/3 h-80 w-80 rounded-full bg-sky-500/[0.09] blur-[120px]" />
 
@@ -100,8 +149,42 @@ export function AuthScreen({
             </p>
           </div>
 
+          {/* Google Login / Signup Button */}
+          <button
+            type="button"
+            onClick={handleGoogleClick}
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-white py-2.5 px-4 text-xs font-semibold text-zinc-900 shadow-md hover:bg-zinc-100 active:scale-[0.99] transition"
+          >
+            <GoogleLogo />
+            <span>Continue with Google</span>
+          </button>
+
+          {showGoogleTip && !googleEnabled && (
+            <div className="mt-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200 space-y-1">
+              <div className="font-semibold text-amber-100">
+                Google OAuth setup needed:
+              </div>
+              <p className="text-amber-200/90">
+                Add <code className="font-mono">GOOGLE_CLIENT_ID</code> and{" "}
+                <code className="font-mono">GOOGLE_CLIENT_SECRET</code> to{" "}
+                <code className="font-mono">.env.local</code> / Render env vars.
+              </p>
+              {googleRedirectUri && (
+                <p className="break-all font-mono text-[10px] text-amber-100/90">
+                  Redirect URI: {googleRedirectUri}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="my-4 flex items-center gap-3">
+            <div className="h-px flex-1 bg-white/[0.08]" />
+            <span className="text-[11px] font-semibold text-zinc-500">OR</span>
+            <div className="h-px flex-1 bg-white/[0.08]" />
+          </div>
+
           {/* Sleek Segmented Mode Switcher */}
-          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white/[0.04] p-1 mb-5 border border-white/[0.06]">
+          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white/[0.04] p-1 mb-4 border border-white/[0.06]">
             {(
               [
                 ["signup", "Sign up"],
@@ -112,7 +195,7 @@ export function AuthScreen({
               <button
                 key={id}
                 type="button"
-                onClick={() => setMode(id)}
+                onClick={() => handleModeChange(id)}
                 className={`rounded-xl py-2 text-xs font-semibold transition ${
                   mode === id
                     ? "bg-white text-black shadow-sm"
@@ -131,13 +214,19 @@ export function AuthScreen({
                 value={username}
                 onChange={(e) =>
                   setUsername(
-                    e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "")
+                    mode === "signup"
+                      ? e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "")
+                      : e.target.value
                   )
                 }
                 required
                 minLength={3}
-                maxLength={24}
-                placeholder="Username (e.g. sandeep_01)"
+                maxLength={80}
+                placeholder={
+                  mode === "login"
+                    ? "Username or email"
+                    : "Username (e.g. sandeep_01)"
+                }
                 className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-4 py-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#0095f6]/70 focus:ring-2 focus:ring-[#0095f6]/15 focus:outline-none transition"
               />
             )}
@@ -207,7 +296,7 @@ export function AuthScreen({
           <div className="mt-6 flex items-center justify-center gap-4 text-[11px] text-zinc-500">
             <span className="inline-flex items-center gap-1">
               <Lock className="h-3 w-3 text-zinc-400" />
-              No phone/email
+              No phone needed
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1">

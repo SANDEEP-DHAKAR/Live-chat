@@ -11,6 +11,8 @@ import type {
 
 export interface StoredUser extends PublicUser {
   passwordHash: string;
+  email?: string | null;
+  googleId?: string | null;
   createdAt: number;
 }
 
@@ -121,9 +123,23 @@ export async function initDb(): Promise<boolean> {
         avatar_color VARCHAR(16) NOT NULL,
         bio VARCHAR(160) NOT NULL DEFAULT '',
         is_guest TINYINT(1) NOT NULL DEFAULT 0,
+        email VARCHAR(160) NULL,
+        google_id VARCHAR(128) NULL,
         created_at BIGINT NOT NULL
       )
     `);
+
+    // Safe migration for pre-existing TiDB users table
+    for (const alterSql of [
+      `ALTER TABLE users ADD COLUMN email VARCHAR(160) NULL`,
+      `ALTER TABLE users ADD COLUMN google_id VARCHAR(128) NULL`,
+    ]) {
+      try {
+        await pool.query(alterSql);
+      } catch {
+        // Column already exists
+      }
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS dm_threads (
@@ -253,6 +269,8 @@ function mapUserRow(r: RowDataPacket): StoredUser {
     avatarColor: String(r.avatar_color),
     bio: String(r.bio || ""),
     isGuest: Boolean(r.is_guest),
+    email: r.email ? String(r.email) : null,
+    googleId: r.google_id ? String(r.google_id) : null,
     createdAt: Number(r.created_at),
   };
 }
@@ -272,8 +290,8 @@ export function toPublicUser(u: StoredUser, online?: boolean): PublicUser {
 export async function dbCreateUser(user: StoredUser): Promise<void> {
   if (pool && dbEnabled) {
     await pool.query(
-      `INSERT INTO users (id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         user.id,
         user.username,
@@ -282,6 +300,8 @@ export async function dbCreateUser(user: StoredUser): Promise<void> {
         user.avatarColor,
         user.bio,
         user.isGuest ? 1 : 0,
+        user.email || null,
+        user.googleId || null,
         user.createdAt,
       ]
     );
@@ -294,10 +314,11 @@ export async function dbCreateUser(user: StoredUser): Promise<void> {
 export async function dbGetUserByUsername(
   username: string
 ): Promise<StoredUser | null> {
-  const clean = username.trim().toLowerCase();
+  const clean = username.trim().toLowerCase().replace(/^@/, "");
+  if (!clean) return null;
   if (pool && dbEnabled) {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
        FROM users WHERE username = ? LIMIT 1`,
       [clean]
     );
@@ -306,10 +327,74 @@ export async function dbGetUserByUsername(
   return memUsersByName.get(clean) || null;
 }
 
+export async function dbGetUserByUsernameOrEmail(
+  identifier: string
+): Promise<StoredUser | null> {
+  const clean = identifier.trim().toLowerCase().replace(/^@/, "");
+  if (!clean) return null;
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
+       FROM users WHERE username = ? OR email = ? LIMIT 1`,
+      [clean, clean]
+    );
+    return rows.length ? mapUserRow(rows[0]) : null;
+  }
+  const byName = memUsersByName.get(clean);
+  if (byName) return byName;
+  for (const u of memUsersById.values()) {
+    if (u.email && u.email.toLowerCase() === clean) return u;
+  }
+  return null;
+}
+
+export async function dbGetUserByGoogleIdOrEmail(
+  googleId: string,
+  email?: string | null
+): Promise<StoredUser | null> {
+  const cleanEmail = email?.trim().toLowerCase() || null;
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      cleanEmail
+        ? `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
+           FROM users WHERE google_id = ? OR email = ? LIMIT 1`
+        : `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
+           FROM users WHERE google_id = ? LIMIT 1`,
+      cleanEmail ? [googleId, cleanEmail] : [googleId]
+    );
+    return rows.length ? mapUserRow(rows[0]) : null;
+  }
+  for (const u of memUsersById.values()) {
+    if (u.googleId === googleId || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
+      return u;
+    }
+  }
+  return null;
+}
+
+export async function dbLinkGoogleAccount(
+  userId: string,
+  googleId: string,
+  email?: string | null
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE users SET google_id = ?, email = COALESCE(email, ?) WHERE id = ?`,
+      [googleId, email || null, userId]
+    );
+    return;
+  }
+  const u = memUsersById.get(userId);
+  if (u) {
+    u.googleId = googleId;
+    if (!u.email && email) u.email = email;
+  }
+}
+
 export async function dbGetUserById(id: string): Promise<StoredUser | null> {
   if (pool && dbEnabled) {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [id]
     );
