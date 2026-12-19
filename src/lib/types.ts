@@ -1,66 +1,76 @@
-export type RoomTTLOption = 0 | 30 | 300 | 3600;
+export type ChatScopeType = "dm" | "lounge" | "match";
+export type MessageKind = "text" | "image" | "audio";
+export type ThreadStatus = "accepted" | "pending" | "declined";
 
-export interface EncryptedPayload {
-  ciphertext: string;
-  iv: string;
+export interface PublicUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarColor: string;
+  bio: string;
+  isGuest: boolean;
+  online?: boolean;
 }
 
-export interface DecryptedMessageContent {
-  type: "text" | "system-note";
-  text: string;
-  replyTo?: {
+export interface ReplyPreview {
+  id: string;
+  senderUsername: string;
+  snippet: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  scopeType: ChatScopeType;
+  scopeId: string;
+  senderId: string;
+  senderUsername: string;
+  senderColor: string;
+  msgType: MessageKind;
+  body: string;
+  replyTo?: ReplyPreview;
+  viewOnce: boolean;
+  viewedBy: string[];
+  vanish: boolean;
+  isEdited: boolean;
+  seenBy: string[];
+  reactions: Record<string, string[]>;
+  createdAt: number;
+  expiresAt: number | null;
+}
+
+export interface DmThreadSummary {
+  threadId: string;
+  peer: PublicUser;
+  status: ThreadStatus;
+  initiatorId: string;
+  vanishMode: boolean;
+  updatedAt: number;
+  lastMessage?: {
     id: string;
-    senderAlias: string;
-    snippet: string;
+    senderId: string;
+    msgType: MessageKind;
+    preview: string;
+    createdAt: number;
   };
+  unreadCount: number;
 }
 
-export interface RoomParticipant {
+export interface LoungeRoomInfo {
   id: string;
-  alias: string;
-  color: string;
-  isHost: boolean;
-  joinedAt: number;
+  name: string;
+  topic: string;
+  emoji: string;
+  onlineCount: number;
 }
 
-export interface ServerEncryptedMessage {
-  id: string;
-  roomCode: string;
-  senderId: string;
-  senderAlias: string;
-  senderColor: string;
-  payload: EncryptedPayload;
-  createdAt: number;
-  expiresAt: number | null;
-  ttlSeconds: number;
-  reactions: Record<string, string[]>;
+export interface MatchSessionInfo {
+  matchId: string;
+  peer: PublicUser;
 }
 
-export interface ClientMessage {
-  id: string;
-  senderId: string;
-  senderAlias: string;
-  senderColor: string;
-  createdAt: number;
-  expiresAt: number | null;
-  ttlSeconds: number;
-  content: DecryptedMessageContent | null;
-  decryptionError?: boolean;
-  reactions: Record<string, string[]>;
-}
-
-export interface RoomStateMeta {
-  roomCode: string;
-  isLocked: boolean;
-  zeroTraceMode: boolean;
-  defaultTtlSeconds: RoomTTLOption;
-  hostId: string;
-  participants: RoomParticipant[];
-}
-
-export interface SecurityEventNotice {
+export interface SecurityNotice {
   id: string;
   text: string;
   createdAt: number;
-  severity: "info" | "warning" | "alert";
+  severity: "info" | "warning";
 }

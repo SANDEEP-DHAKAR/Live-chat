@@ -1,18 +1,39 @@
+import crypto from "node:crypto";
 import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
-import type { RoomTTLOption, ServerEncryptedMessage } from "./types";
+import type {
+  ChatMessage,
+  ChatScopeType,
+  MessageKind,
+  PublicUser,
+  ReplyPreview,
+  ThreadStatus,
+} from "./types";
 
-export interface DbRoomRow {
-  room_code: string;
-  auth_hash: string;
-  host_id: string;
-  host_token_hash: string;
-  is_locked: boolean;
-  zero_trace_mode: boolean;
-  default_ttl_seconds: RoomTTLOption;
+export interface StoredUser extends PublicUser {
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface StoredThread {
+  id: string;
+  user1Id: string;
+  user2Id: string;
+  status: ThreadStatus;
+  initiatorId: string;
+  vanishMode: boolean;
+  updatedAt: number;
 }
 
 let pool: Pool | null = null;
 let dbEnabled = false;
+
+// In-memory fallback stores (used automatically if TiDB env vars aren't set or unreachable)
+const memUsersById = new Map<string, StoredUser>();
+const memUsersByName = new Map<string, StoredUser>();
+const memThreads = new Map<string, StoredThread>();
+const memMessages = new Map<string, ChatMessage>();
+const memBlocks = new Set<string>(); // `${blockerId}::${blockedId}`
+const memConfig = new Map<string, string>();
 
 function getSafeDbName(raw: string | undefined): string {
   const cleaned = (raw || "live_chat").replace(/[^a-zA-Z0-9_]/g, "");
@@ -21,6 +42,10 @@ function getSafeDbName(raw: string | undefined): string {
 
 export function isDbConnected(): boolean {
   return dbEnabled && pool !== null;
+}
+
+export function canonicalDmThreadId(userA: string, userB: string): string {
+  return userA < userB ? `dm_${userA}__${userB}` : `dm_${userB}__${userA}`;
 }
 
 export async function initDb(): Promise<boolean> {
@@ -50,7 +75,6 @@ export async function initDb(): Promise<boolean> {
         connectionLimit: 10,
       });
     } else {
-      // Connect first without specifying database so we can create it if needed
       const bootstrapConn = await mysql.createConnection({
         host,
         port,
@@ -76,34 +100,79 @@ export async function initDb(): Promise<boolean> {
     }
 
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS rooms (
-        room_code VARCHAR(32) PRIMARY KEY,
-        auth_hash VARCHAR(128) NOT NULL,
-        host_id VARCHAR(64) NOT NULL,
-        host_token_hash VARCHAR(128) NOT NULL,
-        is_locked TINYINT(1) NOT NULL DEFAULT 0,
-        zero_trace_mode TINYINT(1) NOT NULL DEFAULT 0,
-        default_ttl_seconds INT NOT NULL DEFAULT 300,
-        created_at BIGINT NOT NULL,
-        updated_at BIGINT NOT NULL
+      CREATE TABLE IF NOT EXISTS app_config (
+        k VARCHAR(64) PRIMARY KEY,
+        v VARCHAR(255) NOT NULL
       )
     `);
 
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS messages (
+      CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(64) PRIMARY KEY,
-        room_code VARCHAR(32) NOT NULL,
+        username VARCHAR(32) NOT NULL UNIQUE,
+        display_name VARCHAR(64) NOT NULL,
+        password_hash VARCHAR(255) NOT NULL,
+        avatar_color VARCHAR(16) NOT NULL,
+        bio VARCHAR(160) NOT NULL DEFAULT '',
+        is_guest TINYINT(1) NOT NULL DEFAULT 0,
+        created_at BIGINT NOT NULL
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS dm_threads (
+        id VARCHAR(140) PRIMARY KEY,
+        user1_id VARCHAR(64) NOT NULL,
+        user2_id VARCHAR(64) NOT NULL,
+        status VARCHAR(16) NOT NULL DEFAULT 'pending',
+        initiator_id VARCHAR(64) NOT NULL,
+        vanish_mode TINYINT(1) NOT NULL DEFAULT 0,
+        updated_at BIGINT NOT NULL,
+        INDEX idx_u1 (user1_id),
+        INDEX idx_u2 (user2_id)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id VARCHAR(64) PRIMARY KEY,
+        scope_type VARCHAR(16) NOT NULL,
+        scope_id VARCHAR(140) NOT NULL,
         sender_id VARCHAR(64) NOT NULL,
-        sender_alias VARCHAR(64) NOT NULL,
+        sender_username VARCHAR(32) NOT NULL,
         sender_color VARCHAR(16) NOT NULL,
-        ciphertext TEXT NOT NULL,
-        iv VARCHAR(64) NOT NULL,
+        msg_type VARCHAR(16) NOT NULL DEFAULT 'text',
+        body MEDIUMTEXT NOT NULL,
+        reply_to TEXT NULL,
+        view_once TINYINT(1) NOT NULL DEFAULT 0,
+        viewed_by TEXT NOT NULL,
+        vanish TINYINT(1) NOT NULL DEFAULT 0,
+        is_edited TINYINT(1) NOT NULL DEFAULT 0,
+        seen_by TEXT NOT NULL,
+        reactions TEXT NOT NULL,
         created_at BIGINT NOT NULL,
         expires_at BIGINT NULL,
-        ttl_seconds INT NOT NULL DEFAULT 300,
-        reactions TEXT NOT NULL,
-        INDEX idx_room_created (room_code, created_at),
+        INDEX idx_scope_time (scope_type, scope_id, created_at),
         INDEX idx_expires (expires_at)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS blocks (
+        blocker_id VARCHAR(64) NOT NULL,
+        blocked_id VARCHAR(64) NOT NULL,
+        created_at BIGINT NOT NULL,
+        PRIMARY KEY (blocker_id, blocked_id)
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reports (
+        id VARCHAR(64) PRIMARY KEY,
+        reporter_id VARCHAR(64) NOT NULL,
+        reported_id VARCHAR(64) NOT NULL,
+        reason VARCHAR(255) NOT NULL,
+        created_at BIGINT NOT NULL
       )
     `);
 
@@ -118,172 +187,618 @@ export async function initDb(): Promise<boolean> {
   }
 }
 
-export async function dbCreateRoom(room: DbRoomRow): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  const now = Date.now();
-  await pool.query(
-    `INSERT INTO rooms (
-      room_code, auth_hash, host_id, host_token_hash,
-      is_locked, zero_trace_mode, default_ttl_seconds, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      auth_hash = VALUES(auth_hash),
-      host_id = VALUES(host_id),
-      host_token_hash = VALUES(host_token_hash),
-      is_locked = VALUES(is_locked),
-      zero_trace_mode = VALUES(zero_trace_mode),
-      default_ttl_seconds = VALUES(default_ttl_seconds),
-      updated_at = VALUES(updated_at)`,
-    [
-      room.room_code,
-      room.auth_hash,
-      room.host_id,
-      room.host_token_hash,
-      room.is_locked ? 1 : 0,
-      room.zero_trace_mode ? 1 : 0,
-      room.default_ttl_seconds,
-      now,
-      now,
-    ]
-  );
+export async function getOrCreateAuthSecret(): Promise<string> {
+  if (process.env.AUTH_SECRET?.trim()) {
+    return process.env.AUTH_SECRET.trim();
+  }
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT v FROM app_config WHERE k = 'auth_secret' LIMIT 1`
+    );
+    if (rows.length > 0 && rows[0].v) {
+      return String(rows[0].v);
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    await pool.query(
+      `INSERT INTO app_config (k, v) VALUES ('auth_secret', ?)
+       ON DUPLICATE KEY UPDATE v = v`,
+      [generated]
+    );
+    const [again] = await pool.query<RowDataPacket[]>(
+      `SELECT v FROM app_config WHERE k = 'auth_secret' LIMIT 1`
+    );
+    return again.length > 0 ? String(again[0].v) : generated;
+  }
+
+  let secret = memConfig.get("auth_secret");
+  if (!secret) {
+    secret = crypto.randomBytes(32).toString("hex");
+    memConfig.set("auth_secret", secret);
+  }
+  return secret;
 }
 
-export async function dbGetRoom(roomCode: string): Promise<DbRoomRow | null> {
-  if (!pool || !dbEnabled) return null;
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT room_code, auth_hash, host_id, host_token_hash, is_locked, zero_trace_mode, default_ttl_seconds
-     FROM rooms WHERE room_code = ? LIMIT 1`,
-    [roomCode]
-  );
-  if (!rows.length) return null;
-  const r = rows[0];
+function mapUserRow(r: RowDataPacket): StoredUser {
   return {
-    room_code: String(r.room_code),
-    auth_hash: String(r.auth_hash),
-    host_id: String(r.host_id),
-    host_token_hash: String(r.host_token_hash),
-    is_locked: Boolean(r.is_locked),
-    zero_trace_mode: Boolean(r.zero_trace_mode),
-    default_ttl_seconds: Number(r.default_ttl_seconds) as RoomTTLOption,
+    id: String(r.id),
+    username: String(r.username),
+    displayName: String(r.display_name),
+    passwordHash: String(r.password_hash),
+    avatarColor: String(r.avatar_color),
+    bio: String(r.bio || ""),
+    isGuest: Boolean(r.is_guest),
+    createdAt: Number(r.created_at),
   };
 }
 
-export async function dbUpdateRoomSettings(
-  roomCode: string,
-  patch: {
-    isLocked: boolean;
-    zeroTraceMode: boolean;
-    defaultTtlSeconds: RoomTTLOption;
+export function toPublicUser(u: StoredUser, online?: boolean): PublicUser {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    avatarColor: u.avatarColor,
+    bio: u.bio,
+    isGuest: u.isGuest,
+    ...(typeof online === "boolean" ? { online } : {}),
+  };
+}
+
+export async function dbCreateUser(user: StoredUser): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `INSERT INTO users (id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        user.id,
+        user.username,
+        user.displayName,
+        user.passwordHash,
+        user.avatarColor,
+        user.bio,
+        user.isGuest ? 1 : 0,
+        user.createdAt,
+      ]
+    );
+    return;
   }
+  memUsersById.set(user.id, user);
+  memUsersByName.set(user.username.toLowerCase(), user);
+}
+
+export async function dbGetUserByUsername(
+  username: string
+): Promise<StoredUser | null> {
+  const clean = username.trim().toLowerCase();
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+       FROM users WHERE username = ? LIMIT 1`,
+      [clean]
+    );
+    return rows.length ? mapUserRow(rows[0]) : null;
+  }
+  return memUsersByName.get(clean) || null;
+}
+
+export async function dbGetUserById(id: string): Promise<StoredUser | null> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+       FROM users WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    return rows.length ? mapUserRow(rows[0]) : null;
+  }
+  return memUsersById.get(id) || null;
+}
+
+export async function dbSearchUsers(
+  query: string,
+  excludeUserId: string,
+  excludedIds: Set<string>
+): Promise<StoredUser[]> {
+  const clean = query.trim().toLowerCase().replace(/^@/, "");
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      clean
+        ? `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+           FROM users
+           WHERE id <> ? AND is_guest = 0 AND (username LIKE ? OR display_name LIKE ?)
+           ORDER BY created_at DESC LIMIT 20`
+        : `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, created_at
+           FROM users
+           WHERE id <> ? AND is_guest = 0
+           ORDER BY created_at DESC LIMIT 15`,
+      clean ? [excludeUserId, `%${clean}%`, `%${clean}%`] : [excludeUserId]
+    );
+    return rows.map(mapUserRow).filter((u) => !excludedIds.has(u.id));
+  }
+
+  return Array.from(memUsersById.values())
+    .filter(
+      (u) =>
+        u.id !== excludeUserId &&
+        !u.isGuest &&
+        !excludedIds.has(u.id) &&
+        (!clean ||
+          u.username.includes(clean) ||
+          u.displayName.toLowerCase().includes(clean))
+    )
+    .slice(0, 20);
+}
+
+export async function dbBlockUser(
+  blockerId: string,
+  blockedId: string
 ): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(
-    `UPDATE rooms
-     SET is_locked = ?, zero_trace_mode = ?, default_ttl_seconds = ?, updated_at = ?
-     WHERE room_code = ?`,
-    [
-      patch.isLocked ? 1 : 0,
-      patch.zeroTraceMode ? 1 : 0,
-      patch.defaultTtlSeconds,
-      Date.now(),
-      roomCode,
-    ]
-  );
+  if (pool && dbEnabled) {
+    await pool.query(
+      `INSERT IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)`,
+      [blockerId, blockedId, Date.now()]
+    );
+    return;
+  }
+  memBlocks.add(`${blockerId}::${blockedId}`);
 }
 
-export async function dbSaveMessage(msg: ServerEncryptedMessage): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(
-    `INSERT INTO messages (
-      id, room_code, sender_id, sender_alias, sender_color,
-      ciphertext, iv, created_at, expires_at, ttl_seconds, reactions
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      msg.id,
-      msg.roomCode,
-      msg.senderId,
-      msg.senderAlias,
-      msg.senderColor,
-      msg.payload.ciphertext,
-      msg.payload.iv,
-      msg.createdAt,
-      msg.expiresAt,
-      msg.ttlSeconds,
-      JSON.stringify(msg.reactions || {}),
-    ]
-  );
+export async function dbUnblockUser(
+  blockerId: string,
+  blockedId: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?`,
+      [blockerId, blockedId]
+    );
+    return;
+  }
+  memBlocks.delete(`${blockerId}::${blockedId}`);
 }
 
-export async function dbGetRoomMessages(
-  roomCode: string
-): Promise<ServerEncryptedMessage[]> {
-  if (!pool || !dbEnabled) return [];
-  const now = Date.now();
-  await pool.query(
-    `DELETE FROM messages WHERE room_code = ? AND expires_at IS NOT NULL AND expires_at <= ?`,
-    [roomCode, now]
-  );
+export async function dbGetBlockRelations(userId: string): Promise<{
+  blockedByMe: Set<string>;
+  allBlockedEitherWay: Set<string>;
+}> {
+  const blockedByMe = new Set<string>();
+  const allBlockedEitherWay = new Set<string>();
 
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT id, room_code, sender_id, sender_alias, sender_color,
-            ciphertext, iv, created_at, expires_at, ttl_seconds, reactions
-     FROM messages
-     WHERE room_code = ?
-     ORDER BY created_at ASC
-     LIMIT 150`,
-    [roomCode]
-  );
-
-  return rows.map((r) => {
-    let reactions: Record<string, string[]> = {};
-    try {
-      reactions = JSON.parse(String(r.reactions || "{}"));
-    } catch {
-      reactions = {};
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT blocker_id, blocked_id FROM blocks WHERE blocker_id = ? OR blocked_id = ?`,
+      [userId, userId]
+    );
+    for (const r of rows) {
+      const blocker = String(r.blocker_id);
+      const blocked = String(r.blocked_id);
+      if (blocker === userId) {
+        blockedByMe.add(blocked);
+        allBlockedEitherWay.add(blocked);
+      } else {
+        allBlockedEitherWay.add(blocker);
+      }
     }
+    return { blockedByMe, allBlockedEitherWay };
+  }
+
+  for (const key of memBlocks) {
+    const [blocker, blocked] = key.split("::");
+    if (blocker === userId) {
+      blockedByMe.add(blocked);
+      allBlockedEitherWay.add(blocked);
+    } else if (blocked === userId) {
+      allBlockedEitherWay.add(blocker);
+    }
+  }
+  return { blockedByMe, allBlockedEitherWay };
+}
+
+export async function dbCreateReport(
+  reporterId: string,
+  reportedId: string,
+  reason: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `INSERT INTO reports (id, reporter_id, reported_id, reason, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), reporterId, reportedId, reason.slice(0, 255), Date.now()]
+    );
+  }
+}
+
+export async function dbGetOrCreateDmThread(
+  userA: string,
+  userB: string,
+  initiatorId: string,
+  defaultStatus: ThreadStatus = "pending"
+): Promise<StoredThread> {
+  const id = canonicalDmThreadId(userA, userB);
+  const user1Id = userA < userB ? userA : userB;
+  const user2Id = userA < userB ? userB : userA;
+
+  if (pool && dbEnabled) {
+    const [existing] = await pool.query<RowDataPacket[]>(
+      `SELECT id, user1_id, user2_id, status, initiator_id, vanish_mode, updated_at
+       FROM dm_threads WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    if (existing.length) {
+      const r = existing[0];
+      return {
+        id: String(r.id),
+        user1Id: String(r.user1_id),
+        user2Id: String(r.user2_id),
+        status: String(r.status) as ThreadStatus,
+        initiatorId: String(r.initiator_id),
+        vanishMode: Boolean(r.vanish_mode),
+        updatedAt: Number(r.updated_at),
+      };
+    }
+
+    const now = Date.now();
+    await pool.query(
+      `INSERT INTO dm_threads (id, user1_id, user2_id, status, initiator_id, vanish_mode, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)`,
+      [id, user1Id, user2Id, defaultStatus, initiatorId, now]
+    );
+    return {
+      id,
+      user1Id,
+      user2Id,
+      status: defaultStatus,
+      initiatorId,
+      vanishMode: false,
+      updatedAt: now,
+    };
+  }
+
+  const memExisting = memThreads.get(id);
+  if (memExisting) return memExisting;
+  const created: StoredThread = {
+    id,
+    user1Id,
+    user2Id,
+    status: defaultStatus,
+    initiatorId,
+    vanishMode: false,
+    updatedAt: Date.now(),
+  };
+  memThreads.set(id, created);
+  return created;
+}
+
+export async function dbGetThreadById(
+  threadId: string
+): Promise<StoredThread | null> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, user1_id, user2_id, status, initiator_id, vanish_mode, updated_at
+       FROM dm_threads WHERE id = ? LIMIT 1`,
+      [threadId]
+    );
+    if (!rows.length) return null;
+    const r = rows[0];
     return {
       id: String(r.id),
-      roomCode: String(r.room_code),
-      senderId: String(r.sender_id),
-      senderAlias: String(r.sender_alias),
-      senderColor: String(r.sender_color),
-      payload: {
-        ciphertext: String(r.ciphertext),
-        iv: String(r.iv),
-      },
-      createdAt: Number(r.created_at),
-      expiresAt: r.expires_at !== null ? Number(r.expires_at) : null,
-      ttlSeconds: Number(r.ttl_seconds),
-      reactions,
+      user1Id: String(r.user1_id),
+      user2Id: String(r.user2_id),
+      status: String(r.status) as ThreadStatus,
+      initiatorId: String(r.initiator_id),
+      vanishMode: Boolean(r.vanish_mode),
+      updatedAt: Number(r.updated_at),
     };
-  });
+  }
+  return memThreads.get(threadId) || null;
+}
+
+export async function dbGetUserThreads(
+  userId: string
+): Promise<StoredThread[]> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, user1_id, user2_id, status, initiator_id, vanish_mode, updated_at
+       FROM dm_threads
+       WHERE (user1_id = ? OR user2_id = ?) AND status <> 'declined'
+       ORDER BY updated_at DESC
+       LIMIT 60`,
+      [userId, userId]
+    );
+    return rows.map((r) => ({
+      id: String(r.id),
+      user1Id: String(r.user1_id),
+      user2Id: String(r.user2_id),
+      status: String(r.status) as ThreadStatus,
+      initiatorId: String(r.initiator_id),
+      vanishMode: Boolean(r.vanish_mode),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+  return Array.from(memThreads.values())
+    .filter(
+      (t) =>
+        (t.user1Id === userId || t.user2Id === userId) &&
+        t.status !== "declined"
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function dbUpdateThreadStatus(
+  threadId: string,
+  status: ThreadStatus
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE dm_threads SET status = ?, updated_at = ? WHERE id = ?`,
+      [status, Date.now(), threadId]
+    );
+    return;
+  }
+  const t = memThreads.get(threadId);
+  if (t) {
+    t.status = status;
+    t.updatedAt = Date.now();
+  }
+}
+
+export async function dbUpdateThreadVanish(
+  threadId: string,
+  vanishMode: boolean
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE dm_threads SET vanish_mode = ?, updated_at = ? WHERE id = ?`,
+      [vanishMode ? 1 : 0, Date.now(), threadId]
+    );
+    return;
+  }
+  const t = memThreads.get(threadId);
+  if (t) {
+    t.vanishMode = vanishMode;
+    t.updatedAt = Date.now();
+  }
+}
+
+export async function dbTouchThread(threadId: string): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE dm_threads SET updated_at = ? WHERE id = ?`, [
+      Date.now(),
+      threadId,
+    ]);
+    return;
+  }
+  const t = memThreads.get(threadId);
+  if (t) t.updatedAt = Date.now();
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string") return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function mapMsgRow(r: RowDataPacket): ChatMessage {
+  return {
+    id: String(r.id),
+    scopeType: String(r.scope_type) as ChatScopeType,
+    scopeId: String(r.scope_id),
+    senderId: String(r.sender_id),
+    senderUsername: String(r.sender_username),
+    senderColor: String(r.sender_color),
+    msgType: String(r.msg_type) as MessageKind,
+    body: String(r.body),
+    replyTo: r.reply_to
+      ? parseJsonSafe<ReplyPreview | undefined>(r.reply_to, undefined)
+      : undefined,
+    viewOnce: Boolean(r.view_once),
+    viewedBy: parseJsonSafe<string[]>(r.viewed_by, []),
+    vanish: Boolean(r.vanish),
+    isEdited: Boolean(r.is_edited),
+    seenBy: parseJsonSafe<string[]>(r.seen_by, []),
+    reactions: parseJsonSafe<Record<string, string[]>>(r.reactions, {}),
+    createdAt: Number(r.created_at),
+    expiresAt: r.expires_at !== null ? Number(r.expires_at) : null,
+  };
+}
+
+export async function dbSaveMessage(msg: ChatMessage): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `INSERT INTO chat_messages (
+        id, scope_type, scope_id, sender_id, sender_username, sender_color,
+        msg_type, body, reply_to, view_once, viewed_by, vanish, is_edited,
+        seen_by, reactions, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        msg.id,
+        msg.scopeType,
+        msg.scopeId,
+        msg.senderId,
+        msg.senderUsername,
+        msg.senderColor,
+        msg.msgType,
+        msg.body,
+        msg.replyTo ? JSON.stringify(msg.replyTo) : null,
+        msg.viewOnce ? 1 : 0,
+        JSON.stringify(msg.viewedBy),
+        msg.vanish ? 1 : 0,
+        msg.isEdited ? 1 : 0,
+        JSON.stringify(msg.seenBy),
+        JSON.stringify(msg.reactions),
+        msg.createdAt,
+        msg.expiresAt,
+      ]
+    );
+    return;
+  }
+  memMessages.set(msg.id, msg);
+}
+
+export async function dbGetMessages(
+  scopeType: ChatScopeType,
+  scopeId: string,
+  limit = 100
+): Promise<ChatMessage[]> {
+  const now = Date.now();
+  if (pool && dbEnabled) {
+    await pool.query(
+      `DELETE FROM chat_messages WHERE scope_type = ? AND scope_id = ? AND expires_at IS NOT NULL AND expires_at <= ?`,
+      [scopeType, scopeId, now]
+    );
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM chat_messages
+       WHERE scope_type = ? AND scope_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [scopeType, scopeId, limit]
+    );
+    return rows.map(mapMsgRow).reverse();
+  }
+
+  return Array.from(memMessages.values())
+    .filter(
+      (m) =>
+        m.scopeType === scopeType &&
+        m.scopeId === scopeId &&
+        (m.expiresAt === null || m.expiresAt > now)
+    )
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-limit);
+}
+
+export async function dbGetMessageById(
+  id: string
+): Promise<ChatMessage | null> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM chat_messages WHERE id = ? LIMIT 1`,
+      [id]
+    );
+    return rows.length ? mapMsgRow(rows[0]) : null;
+  }
+  return memMessages.get(id) || null;
+}
+
+export async function dbUpdateMessageBody(
+  id: string,
+  body: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE chat_messages SET body = ?, is_edited = 1 WHERE id = ?`,
+      [body, id]
+    );
+    return;
+  }
+  const m = memMessages.get(id);
+  if (m) {
+    m.body = body;
+    m.isEdited = true;
+  }
 }
 
 export async function dbUpdateMessageReactions(
-  messageId: string,
+  id: string,
   reactions: Record<string, string[]>
 ): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(`UPDATE messages SET reactions = ? WHERE id = ?`, [
-    JSON.stringify(reactions),
-    messageId,
-  ]);
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE chat_messages SET reactions = ? WHERE id = ?`, [
+      JSON.stringify(reactions),
+      id,
+    ]);
+    return;
+  }
+  const m = memMessages.get(id);
+  if (m) m.reactions = reactions;
 }
 
-export async function dbDeleteMessage(messageId: string): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(`DELETE FROM messages WHERE id = ?`, [messageId]);
+export async function dbMarkMessagesSeen(
+  scopeType: ChatScopeType,
+  scopeId: string,
+  viewerId: string
+): Promise<string[]> {
+  const msgs = await dbGetMessages(scopeType, scopeId, 100);
+  const updatedIds: string[] = [];
+
+  for (const m of msgs) {
+    if (m.senderId !== viewerId && !m.seenBy.includes(viewerId)) {
+      const nextSeen = [...m.seenBy, viewerId];
+      updatedIds.push(m.id);
+      if (pool && dbEnabled) {
+        await pool.query(`UPDATE chat_messages SET seen_by = ? WHERE id = ?`, [
+          JSON.stringify(nextSeen),
+          m.id,
+        ]);
+      } else {
+        const memMsg = memMessages.get(m.id);
+        if (memMsg) memMsg.seenBy = nextSeen;
+      }
+    }
+  }
+  return updatedIds;
 }
 
-export async function dbNukeRoomMessages(roomCode: string): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(`DELETE FROM messages WHERE room_code = ?`, [roomCode]);
+export async function dbMarkMessageViewedOnce(
+  id: string,
+  viewerId: string
+): Promise<string[]> {
+  const msg = await dbGetMessageById(id);
+  if (!msg) return [];
+  const nextViewed = msg.viewedBy.includes(viewerId)
+    ? msg.viewedBy
+    : [...msg.viewedBy, viewerId];
+
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE chat_messages SET viewed_by = ? WHERE id = ?`, [
+      JSON.stringify(nextViewed),
+      id,
+    ]);
+  } else {
+    const memMsg = memMessages.get(id);
+    if (memMsg) memMsg.viewedBy = nextViewed;
+  }
+  return nextViewed;
+}
+
+export async function dbDeleteMessage(id: string): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(`DELETE FROM chat_messages WHERE id = ?`, [id]);
+    return;
+  }
+  memMessages.delete(id);
+}
+
+export async function dbDeleteVanishMessagesForScope(
+  scopeType: ChatScopeType,
+  scopeId: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `DELETE FROM chat_messages WHERE scope_type = ? AND scope_id = ? AND vanish = 1`,
+      [scopeType, scopeId]
+    );
+    return;
+  }
+  for (const [id, m] of memMessages.entries()) {
+    if (m.scopeType === scopeType && m.scopeId === scopeId && m.vanish) {
+      memMessages.delete(id);
+    }
+  }
 }
 
 export async function dbPruneExpiredMessages(): Promise<void> {
-  if (!pool || !dbEnabled) return;
-  await pool.query(
-    `DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?`,
-    [Date.now()]
-  );
+  const now = Date.now();
+  if (pool && dbEnabled) {
+    await pool.query(
+      `DELETE FROM chat_messages WHERE expires_at IS NOT NULL AND expires_at <= ?`,
+      [now]
+    );
+    return;
+  }
+  for (const [id, m] of memMessages.entries()) {
+    if (m.expiresAt !== null && m.expiresAt <= now) {
+      memMessages.delete(id);
+    }
+  }
 }

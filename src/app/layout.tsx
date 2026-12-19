@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Kavach — Zero-Footprint E2EE Live Chat",
+  title: "Kavach — Safe Live Chat",
   description:
-    "Private, end-to-end encrypted live messenger with disappearing messages, privacy blur shield, and zero personal data tracking.",
+    "Instagram-style safe live messenger with private chat links, message requests, vanish mode, safe lounge, and 1-on-1 match.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
-      <body className="antialiased bg-[#070b11] text-slate-100 selection:bg-emerald-500/30 selection:text-emerald-200">
+      <body className="antialiased bg-black text-neutral-100 selection:bg-[#0095f6]/30 selection:text-white">
         {children}
       </body>
     </html>
