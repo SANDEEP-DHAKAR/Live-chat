@@ -8,7 +8,6 @@ import {
   Check,
   CornerUpLeft,
   Download,
-  Eye,
   EyeOff,
   Flame,
   Heart,
@@ -244,7 +243,6 @@ export function MessengerApp({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [notices, setNotices] = useState<SecurityNotice[]>([]);
   const [draft, setDraft] = useState("");
-  const [selectedTtl, setSelectedTtl] = useState<number>(0);
   const [replyTarget, setReplyTarget] = useState<ReplyPreview | null>(null);
   const [editingMsg, setEditingMsg] = useState<{
     id: string;
@@ -279,12 +277,9 @@ export function MessengerApp({
 
   const [manualBlur, setManualBlur] = useState(false);
   const [autoFocusBlur, setAutoFocusBlur] = useState(false);
-  const [autoBlurOnSwitch, setAutoBlurOnSwitch] = useState(true);
+  const [autoBlurOnSwitch, setAutoBlurOnSwitch] = useState(false);
   const [safeFilter, setSafeFilter] = useState(true);
   const [safeImageBlur, setSafeImageBlur] = useState(true);
-  const [copyGuard, setCopyGuard] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [browserNotifs, setBrowserNotifs] = useState(false);
   const [appPin, setAppPin] = useState<string | null>(null);
   const [isPinLocked, setIsPinLocked] = useState(false);
 
@@ -570,18 +565,9 @@ export function MessengerApp({
       }
 
       if (msg.senderId !== currentUser.id) {
-        if (soundEnabled) playGentleChime();
+        playGentleChime();
         if (typeof document !== "undefined" && document.hidden) {
           setBgUnreadCount((c) => c + 1);
-          if (
-            browserNotifs &&
-            typeof Notification !== "undefined" &&
-            Notification.permission === "granted"
-          ) {
-            new Notification("Kavach", {
-              body: "You have a new private message",
-            });
-          }
         }
       }
     };
@@ -794,7 +780,7 @@ export function MessengerApp({
       scopeId: string;
       caller: PublicUser;
     }) => {
-      if (soundEnabled) playGentleChime();
+      playGentleChime();
       setActiveCall({
         callId: data.callId,
         callType: data.callType,
@@ -845,7 +831,7 @@ export function MessengerApp({
       socket.off("safety:blocked-user", onBlockedUser);
       socket.off("call:incoming", onIncomingCall);
     };
-  }, [socket, currentUser.id, soundEnabled, browserNotifs, refreshThreads]);
+  }, [socket, currentUser.id, refreshThreads]);
 
   const acceptedChats = useMemo(
     () =>
@@ -893,18 +879,15 @@ export function MessengerApp({
   }) => {
     if (!activeScope) return;
     emitTyping(false);
-    socket.emit(
-      "chat:send",
-      {
-        scopeType: activeScope.type,
-        scopeId: activeScope.id,
-        msgType: payload.msgType,
-        body: payload.body,
-        viewOnce: payload.viewOnce,
-        ttlSeconds: selectedTtl,
-        ...(replyTarget ? { replyTo: replyTarget } : {}),
-      },
-      (res: { ok?: boolean; error?: string }) => {
+    socket.emit("chat:send", {
+      scopeType: activeScope.type,
+      scopeId: activeScope.id,
+      msgType: payload.msgType,
+      body: payload.body,
+      viewOnce: payload.viewOnce,
+      ttlSeconds: 0,
+      ...(replyTarget ? { replyTo: replyTarget } : {}),
+    }, (res: { ok?: boolean; error?: string }) => {
         if (!res?.ok && res?.error) {
           setNotices((prev) => [
             ...prev,
@@ -1013,20 +996,6 @@ export function MessengerApp({
           severity: "warning",
         },
       ]);
-    }
-  };
-
-  const handleToggleNotifications = async () => {
-    if (browserNotifs) {
-      setBrowserNotifs(false);
-      return;
-    }
-    if (typeof Notification === "undefined") return;
-    if (Notification.permission === "default") {
-      const perm = await Notification.requestPermission();
-      setBrowserNotifs(perm === "granted");
-    } else {
-      setBrowserNotifs(Notification.permission === "granted");
     }
   };
 
@@ -1148,15 +1117,8 @@ export function MessengerApp({
               </button>
             )}
             <button
-              onClick={() => setEditProfileOpen(true)}
-              title="Edit Profile & Password"
-              className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
-            >
-              <UserCog className="h-4 w-4" />
-            </button>
-            <button
               onClick={() => setDetailsOpen(true)}
-              title="Settings & Privacy"
+              title="Settings"
               className="rounded-xl p-2 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition"
             >
               <Info className="h-4 w-4" />
@@ -1563,22 +1525,6 @@ export function MessengerApp({
             </div>
           </>
         )}
-
-        {/* Bottom quick safety bar */}
-        <div className="border-t border-white/[0.06] p-3 flex items-center gap-2">
-          <button
-            onClick={() => setManualBlur((v) => !v)}
-            className="flex-1 rounded-2xl bg-white/[0.06] py-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.11] transition"
-          >
-            {isShieldBlurred ? "Show Chat" : "Hide Screen"}
-          </button>
-          <button
-            onClick={triggerPanicExit}
-            className="flex-1 rounded-2xl bg-rose-600/90 py-2.5 text-xs font-semibold text-white hover:bg-rose-500 shadow-sm shadow-rose-600/20 transition"
-          >
-            Quick Exit
-          </button>
-        </div>
       </aside>
 
       {/* Main Conversation Stage */}
@@ -1804,54 +1750,9 @@ export function MessengerApp({
                     </>
                   )}
 
-                {activeScope.type === "dm" &&
-                  activeDm &&
-                  activeDm.status === "accepted" && (
-                    <button
-                      onClick={() =>
-                        socket.emit("dm:toggle-vanish", {
-                          threadId: activeDm.threadId,
-                          enabled: !activeDm.vanishMode,
-                        })
-                      }
-                      title="Toggle Vanish Mode"
-                      className={`rounded-full p-2 transition ${
-                        activeDm.vanishMode
-                          ? "bg-violet-500/20 text-violet-300"
-                          : "text-zinc-300 hover:bg-white/[0.08]"
-                      }`}
-                    >
-                      <Flame className="h-5 w-5" />
-                    </button>
-                  )}
-
-                <button
-                  onClick={() => setManualBlur((v) => !v)}
-                  title="Hide screen (Ctrl+Shift+X)"
-                  className={`rounded-full p-2 transition ${
-                    isShieldBlurred
-                      ? "bg-amber-500/20 text-amber-300"
-                      : "text-zinc-300 hover:bg-white/[0.08]"
-                  }`}
-                >
-                  {isShieldBlurred ? (
-                    <Eye className="h-5 w-5" />
-                  ) : (
-                    <EyeOff className="h-5 w-5" />
-                  )}
-                </button>
-
-                <button
-                  onClick={triggerPanicExit}
-                  title="Quick Exit (Esc × 2)"
-                  className="md:hidden rounded-full bg-rose-600/90 px-3 py-1 text-xs font-semibold text-white"
-                >
-                  Exit
-                </button>
-
                 <button
                   onClick={() => setDetailsOpen(true)}
-                  title="Details & Safety"
+                  title="Details"
                   className="rounded-full p-2 text-zinc-300 hover:bg-white/[0.08] transition"
                 >
                   <Info className="h-5 w-5" />
@@ -1868,9 +1769,7 @@ export function MessengerApp({
 
             {/* Messages Area (supports drag-and-drop image/video) */}
             <main
-              className={`relative flex-1 overflow-y-auto px-4 py-5 ${
-                copyGuard ? "select-none" : ""
-              }`}
+              className="relative flex-1 overflow-y-auto px-4 py-5"
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -1878,9 +1777,6 @@ export function MessengerApp({
                 if (file && !isPendingIncomingRequest) {
                   void processSelectedFile(file);
                 }
-              }}
-              onContextMenu={(e) => {
-                if (copyGuard) e.preventDefault();
               }}
             >
               {isShieldBlurred && (
@@ -2475,26 +2371,6 @@ export function MessengerApp({
                       )}
                     </button>
 
-                    <select
-                      value={selectedTtl}
-                      onChange={(e) => setSelectedTtl(Number(e.target.value))}
-                      title="Auto-delete timer"
-                      className="rounded-full bg-white/[0.07] px-2.5 py-1 text-[11px] text-zinc-200 focus:outline-none cursor-pointer"
-                    >
-                      <option value={0} className="bg-[#16161c]">
-                        ⏱ Off
-                      </option>
-                      <option value={30} className="bg-[#16161c]">
-                        30s
-                      </option>
-                      <option value={300} className="bg-[#16161c]">
-                        5m
-                      </option>
-                      <option value={3600} className="bg-[#16161c]">
-                        1h
-                      </option>
-                    </select>
-
                     <input
                       type="text"
                       value={editingMsg ? editingMsg.text : draft}
@@ -2630,51 +2506,6 @@ export function MessengerApp({
                   <TogglePill
                     checked={safeFilter}
                     onChange={() => setSafeFilter((v) => !v)}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-white">
-                      Copy protection
-                    </div>
-                    <div className="text-xs text-zinc-400">
-                      Disable selecting text
-                    </div>
-                  </div>
-                  <TogglePill
-                    checked={copyGuard}
-                    onChange={() => setCopyGuard((v) => !v)}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-white">
-                      Message sounds
-                    </div>
-                    <div className="text-xs text-zinc-400">
-                      Gentle chime on message
-                    </div>
-                  </div>
-                  <TogglePill
-                    checked={soundEnabled}
-                    onChange={() => setSoundEnabled((v) => !v)}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-medium text-white">
-                      Private alerts
-                    </div>
-                    <div className="text-xs text-zinc-400">
-                      Hides text in notifications
-                    </div>
-                  </div>
-                  <TogglePill
-                    checked={browserNotifs}
-                    onChange={handleToggleNotifications}
                   />
                 </div>
               </div>
