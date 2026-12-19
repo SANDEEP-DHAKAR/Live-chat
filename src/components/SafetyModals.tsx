@@ -6,9 +6,9 @@ import {
   Check,
   Copy,
   ExternalLink,
-  Flame,
   KeyRound,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 import { inspectExternalLink } from "@/lib/safety";
@@ -43,45 +43,45 @@ export function InviteModal({
       setCopiedType(type);
       setTimeout(() => setCopiedType(null), 2000);
     } catch {
-      // Fallback ignored
+      // Clipboard blocked
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0d1420] p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0f1623] p-6 shadow-2xl">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-100">
-                Invite Safely to Vault
+              <h3 className="text-base font-semibold text-white">
+                Invite Friends
               </h3>
               <p className="text-xs text-slate-400">
-                The #key fragment stays in the browser and is never sent to the server.
+                Share the private link or code below
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-            aria-label="Close modal"
+            aria-label="Close"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-3 rounded-xl border border-slate-800/80 bg-[#070b11] p-4 text-sm">
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#080d14] p-4 text-sm">
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Vault Code</span>
+            <span className="text-slate-400">Room Code</span>
             <code className="font-mono font-semibold text-emerald-400">
               {roomCode}
             </code>
           </div>
           <div className="flex items-center justify-between gap-4">
-            <span className="text-slate-400 shrink-0">Passphrase</span>
+            <span className="text-slate-400 shrink-0">Secret PIN</span>
             <code className="font-mono text-xs text-slate-200 break-all text-right">
               {passphrase}
             </code>
@@ -96,12 +96,12 @@ export function InviteModal({
             {copiedType === "link" ? (
               <>
                 <Check className="h-4 w-4" />
-                Private Invite Link Copied
+                Invite Link Copied!
               </>
             ) : (
               <>
                 <Copy className="h-4 w-4" />
-                Copy 1-Click Private Link
+                Copy 1-Click Invite Link
               </>
             )}
           </button>
@@ -109,21 +109,21 @@ export function InviteModal({
           <button
             onClick={() =>
               copyText(
-                `Vault Code: ${roomCode}\nPassphrase: ${passphrase}`,
+                `Room Code: ${roomCode}\nSecret PIN: ${passphrase}`,
                 "creds"
               )
             }
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/60 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/70 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
           >
             {copiedType === "creds" ? (
               <>
                 <Check className="h-4 w-4 text-emerald-400" />
-                Code & Passphrase Copied
+                Code & PIN Copied!
               </>
             ) : (
               <>
                 <Copy className="h-4 w-4" />
-                Copy Code & Passphrase Separately
+                Copy Code & PIN
               </>
             )}
           </button>
@@ -151,41 +151,39 @@ export function FingerprintModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0d1420] p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0f1623] p-6 shadow-2xl">
+        <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-100">
-                E2EE Safety Fingerprint
+              <h3 className="text-base font-semibold text-white">
+                Privacy Verification
               </h3>
-              <p className="text-xs text-slate-400">Vault {roomCode}</p>
+              <p className="text-xs text-slate-400">Room {roomCode}</p>
             </div>
           </div>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-            aria-label="Close modal"
+            aria-label="Close"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <p className="text-sm text-slate-300 leading-relaxed mb-4">
-          Compare these symbols with the other person over a trusted channel. If
-          they match identically, you share the exact same{" "}
-          <span className="text-emerald-400 font-medium">AES-256-GCM</span>{" "}
-          encryption key.
+          If your friend sees these exact same emojis, your chat is 100%
+          end-to-end private.
         </p>
 
         <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-5 text-center">
-          <div className="text-3xl tracking-[0.25em] mb-2">
+          <div className="text-3xl tracking-[0.22em] mb-2">
             {fingerprintEmojis}
           </div>
-          <div className="font-mono text-sm tracking-widest text-emerald-300">
+          <div className="font-mono text-xs tracking-widest text-emerald-300">
             {fingerprintHex}
           </div>
         </div>
@@ -194,7 +192,7 @@ export function FingerprintModal({
           onClick={onClose}
           className="mt-5 w-full rounded-xl bg-slate-800 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
         >
-          Verified
+          Done
         </button>
       </div>
     </div>
@@ -211,8 +209,8 @@ export function LinkGuardModal({ url, onClose }: LinkGuardModalProps) {
   const assessment = inspectExternalLink(url);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0d1420] p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0f1623] p-6 shadow-2xl">
         <div className="flex items-center gap-3 mb-3">
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-xl ${
@@ -224,16 +222,16 @@ export function LinkGuardModal({ url, onClose }: LinkGuardModalProps) {
             <AlertTriangle className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-slate-100">
-              External Link Safety Check
+            <h3 className="text-base font-semibold text-white">
+              Open External Link?
             </h3>
             <p className="text-xs text-slate-400">
-              Opening external sites reveals your IP address to that site.
+              Make sure you trust this website before opening.
             </p>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-[#070b11] p-3 mb-4">
+        <div className="rounded-xl border border-slate-800 bg-[#080d14] p-3 mb-4">
           <p className="font-mono text-xs text-slate-200 break-all">
             {assessment.url}
           </p>
@@ -255,7 +253,7 @@ export function LinkGuardModal({ url, onClose }: LinkGuardModalProps) {
             onClick={onClose}
             className="flex-1 rounded-xl border border-slate-700 bg-slate-800 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
           >
-            Cancel (Stay Safe)
+            Cancel
           </button>
           <a
             href={assessment.url}
@@ -264,7 +262,7 @@ export function LinkGuardModal({ url, onClose }: LinkGuardModalProps) {
             onClick={onClose}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
           >
-            Open Anyway
+            Open Link
             <ExternalLink className="h-4 w-4" />
           </a>
         </div>
@@ -287,26 +285,22 @@ export function NukeConfirmModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-rose-500/30 bg-[#0d1420] p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+      <div className="w-full max-w-sm rounded-2xl border border-rose-500/30 bg-[#0f1623] p-6 shadow-2xl">
         <div className="flex items-center gap-3 mb-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
-            <Flame className="h-5 w-5" />
+            <Trash2 className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-slate-100">
-              Wipe Entire Vault Chat?
+            <h3 className="text-base font-semibold text-white">
+              Clear All Messages?
             </h3>
             <p className="text-xs text-slate-400">
-              This cannot be undone.
+              This will erase chat for everyone here.
             </p>
           </div>
         </div>
-        <p className="text-sm text-slate-300 mb-5">
-          All messages will be immediately erased from server memory and from
-          every participant&apos;s screen.
-        </p>
-        <div className="flex gap-2.5">
+        <div className="mt-5 flex gap-2.5">
           <button
             onClick={onClose}
             className="flex-1 rounded-xl border border-slate-700 bg-slate-800 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-700"
@@ -320,7 +314,7 @@ export function NukeConfirmModal({
             }}
             className="flex-1 rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white hover:bg-rose-500"
           >
-            Wipe Now
+            Clear All
           </button>
         </div>
       </div>
