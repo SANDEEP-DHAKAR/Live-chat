@@ -37,8 +37,6 @@ function GoogleLogo() {
 interface AuthScreenProps {
   targetProfile?: PublicUser | null;
   targetUsernameLabel?: string;
-  googleEnabled: boolean;
-  googleRedirectUri: string;
   isSubmitting: boolean;
   error: string | null;
   onClearError: () => void;
@@ -50,8 +48,6 @@ interface AuthScreenProps {
 export function AuthScreen({
   targetProfile,
   targetUsernameLabel,
-  googleEnabled,
-  googleRedirectUri,
   isSubmitting,
   error,
   onClearError,
@@ -66,20 +62,14 @@ export function AuthScreen({
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
-  const [showGoogleTip, setShowGoogleTip] = useState(false);
 
   const handleModeChange = (next: "login" | "signup" | "guest") => {
     setMode(next);
-    setShowGoogleTip(false);
     onClearError();
   };
 
   const handleGoogleClick = () => {
     onClearError();
-    if (!googleEnabled) {
-      setShowGoogleTip((v) => !v);
-      return;
-    }
     const nextPath =
       typeof window !== "undefined" ? window.location.pathname : "/";
     window.location.href = `/api/auth/google?next=${encodeURIComponent(
@@ -158,24 +148,6 @@ export function AuthScreen({
             <GoogleLogo />
             <span>Continue with Google</span>
           </button>
-
-          {showGoogleTip && !googleEnabled && (
-            <div className="mt-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200 space-y-1">
-              <div className="font-semibold text-amber-100">
-                Google OAuth setup needed:
-              </div>
-              <p className="text-amber-200/90">
-                Add <code className="font-mono">GOOGLE_CLIENT_ID</code> and{" "}
-                <code className="font-mono">GOOGLE_CLIENT_SECRET</code> to{" "}
-                <code className="font-mono">.env.local</code> / Render env vars.
-              </p>
-              {googleRedirectUri && (
-                <p className="break-all font-mono text-[10px] text-amber-100/90">
-                  Redirect URI: {googleRedirectUri}
-                </p>
-              )}
-            </div>
-          )}
 
           <div className="my-4 flex items-center gap-3">
             <div className="h-px flex-1 bg-white/[0.08]" />

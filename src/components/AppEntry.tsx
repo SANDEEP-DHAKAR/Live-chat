@@ -17,8 +17,6 @@ export function AppEntry({
   const [authToken, setAuthToken] = useState<string>("");
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
   const [targetProfile, setTargetProfile] = useState<PublicUser | null>(null);
-  const [googleEnabled, setGoogleEnabled] = useState(false);
-  const [googleRedirectUri, setGoogleRedirectUri] = useState("");
   const [booting, setBooting] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,22 +56,6 @@ export function AppEntry({
     let active = true;
     (async () => {
       try {
-        // Check OAuth providers
-        fetch("/api/auth/providers")
-          .then((r) => r.json())
-          .then(
-            (d: {
-              googleEnabled?: boolean;
-              redirectUri?: string;
-            }) => {
-              if (active) {
-                setGoogleEnabled(Boolean(d.googleEnabled));
-                if (d.redirectUri) setGoogleRedirectUri(d.redirectUri);
-              }
-            }
-          )
-          .catch(() => {});
-
         // Read Google OAuth callback hash or error
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href);
@@ -230,8 +212,6 @@ export function AppEntry({
     <AuthScreen
       targetProfile={targetProfile}
       targetUsernameLabel={targetUsername}
-      googleEnabled={googleEnabled}
-      googleRedirectUri={googleRedirectUri}
       isSubmitting={isSubmitting}
       error={error}
       onClearError={() => setError(null)}
