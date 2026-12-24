@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
 import type { PublicUser } from "@/lib/types";
 import { cleanUsername, PasswordField } from "./AuthScreen";
@@ -13,18 +13,21 @@ interface UserAck {
   ok?: boolean;
   error?: string;
   user?: PublicUser;
+  newToken?: string;
 }
 
 export function SettingsPanel({
   socket,
   user,
   onUpdateUser,
+  onNewToken,
   onSignOut,
   onClose,
 }: {
   socket: Socket;
   user: PublicUser;
   onUpdateUser: (user: PublicUser) => void;
+  onNewToken: (token: string) => void;
   onSignOut: () => void;
   onClose: () => void;
 }) {
@@ -33,6 +36,9 @@ export function SettingsPanel({
   const [avatarColor, setAvatarColor] = useState(user.avatarColor);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [hasPassword, setHasPassword] = useState(false);
+  const statusRef = useRef<HTMLParagraphElement | null>(null);
   const [blocked, setBlocked] = useState<PublicUser[]>([]);
   const [status, setStatus] = useState<{ text: string; bad: boolean } | null>(
     null
@@ -45,16 +51,28 @@ export function SettingsPanel({
     );
   }, [socket]);
 
+  useEffect(() => {
+    socket.emit("user:account-info", {}, (res: { hasPassword?: boolean }) =>
+      setHasPassword(Boolean(res?.hasPassword))
+    );
+  }, [socket, user.isGuest]);
+
+  // The message is at the top, which may be scrolled out of view
+  useEffect(() => {
+    if (status) statusRef.current?.scrollIntoView({ block: "nearest" });
+  }, [status]);
+
   const save = async (event: string, payload: object, done: string) => {
     setStatus(null);
     try {
       const res: UserAck = await socket
         .timeout(10000)
         .emitWithAck(event, payload);
-      if (!res.ok || !res.user) throw new Error(res.error);
-      onUpdateUser(res.user);
-      setBio(res.user.bio);
+      if (!res.ok) throw new Error(res.error);
+      if (res.newToken) onNewToken(res.newToken);
+      if (res.user) onUpdateUser(res.user);
       setPassword("");
+      setCurrentPassword("");
       setStatus({ text: done, bad: false });
     } catch (err) {
       const text =
@@ -72,6 +90,7 @@ export function SettingsPanel({
     <Modal title="Settings" onClose={onClose} side>
       {status && (
         <p
+          ref={statusRef}
           role="status"
           className={`mb-4 font-medium ${status.bad ? "text-danger" : "text-ok"}`}
         >
@@ -136,7 +155,6 @@ export function SettingsPanel({
               displayName: displayName.trim() || user.username,
               bio: bio.trim(),
               avatarColor,
-              ...(!user.isGuest && password ? { newPassword: password } : {}),
             },
             "Saved."
           );
@@ -191,17 +209,41 @@ export function SettingsPanel({
             className="field"
           />
         </label>
-        {!user.isGuest && (
-          <PasswordField
-            label="New password (leave empty to keep the current one)"
-            value={password}
-            onChange={setPassword}
-            isNew
-            required={false}
-          />
-        )}
         <button className="btn btn-primary w-full">Save changes</button>
       </form>
+
+      {hasPassword && (
+        <details className="border-b border-line py-5">
+          <summary className="cursor-pointer font-semibold">
+            Change password
+          </summary>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save(
+                "user:change-password",
+                { currentPassword, newPassword: password },
+                "Password changed. Other devices were logged out."
+              );
+            }}
+            className="space-y-4 pt-4"
+          >
+            <PasswordField
+              label="Current password"
+              value={currentPassword}
+              onChange={setCurrentPassword}
+              isNew={false}
+            />
+            <PasswordField
+              label="New password"
+              value={password}
+              onChange={setPassword}
+              isNew
+            />
+            <button className="btn btn-primary w-full">Change password</button>
+          </form>
+        </details>
+      )}
 
       {blocked.length > 0 && (
         <section className="border-b border-line py-6">

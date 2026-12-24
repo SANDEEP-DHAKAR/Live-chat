@@ -33,6 +33,7 @@ import {
   dbUpdateMessageReactions,
   dbUpdateThreadStatus,
   dbUpdateThreadVanish,
+  dbSetPassword,
   dbUpdateUserProfile,
   toPublicUser,
   type StoredThread,
@@ -47,14 +48,23 @@ import type {
 } from "../lib/types";
 import {
   createViewOnceUrl,
+  GOOGLE_ONLY,
   hashPassword,
   parseMediaUrl,
+  passwordProblem,
   sanitizeColor,
   sanitizeDisplayName,
   sanitizeUsername,
-  verifyToken,
+  verifyPassword,
   VIEW_ONCE_LINK_MS,
 } from "./security";
+import {
+  passwordChangeLimits,
+  refundAttempt,
+  takeAttempt,
+  waitMessage,
+} from "./limits";
+import { issueToken, resolveSession } from "./session";
 
 const RING_TIMEOUT_MS = 40_000;
 /** How long a call survives when one side loses its connection to the server. */
@@ -360,9 +370,9 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
       return;
     }
     try {
-      const userId = verifyToken(token);
-      const user = userId ? await dbGetUserById(userId) : null;
-      socket.data.sessionUserId = user?.id ?? null;
+      const session = await resolveSession(token);
+      socket.data.sessionUserId = session?.user.id ?? null;
+      socket.data.newToken = session?.newToken;
       nextFn();
     } catch (err) {
       console.error("Socket session check error:", err);
@@ -376,6 +386,7 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
       attachUser(socket, sessionUserId);
       socket.emit("session:ready", {
         callId: callOf(sessionUserId)?.callId ?? null,
+        newToken: socket.data.newToken,
       });
     } else if (sessionUserId === null) {
       socket.emit("session:invalid");
@@ -430,15 +441,28 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
     });
 
     listen("auth:resume", async (data, ack) => {
-      const userId = verifyToken(str(data.token));
-      const user = userId ? await dbGetUserById(userId) : null;
-      if (!user) {
+      const session = await resolveSession(str(data.token));
+      if (!session) {
         ack({ ok: false, error: "Session expired.", expired: true });
         return;
       }
-      attachUser(socket, user.id);
-      ack({ ok: true, user: toPublicUser(user, true) });
+      attachUser(socket, session.user.id);
+      ack({
+        ok: true,
+        user: toPublicUser(session.user, true),
+        newToken: session.newToken,
+      });
     });
+
+    /** Signs out every other tab and device after the credentials changed. */
+    const endOtherSessions = (userId: string) => {
+      for (const id of [...(userSockets.get(userId) ?? [])]) {
+        if (id === socket.id) continue;
+        const other = io.sockets.sockets.get(id);
+        other?.emit("session:invalid");
+        other?.disconnect();
+      }
+    };
 
     on("users:search", async (userId, data, ack) => {
       const { allBlockedEitherWay } = await dbGetBlockRelations(userId);
@@ -456,11 +480,6 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
         ack({ ok: false, error: "Account not found." });
         return;
       }
-      const newPassword = str(data.newPassword);
-      if (newPassword && newPassword.length < 4) {
-        ack({ ok: false, error: "Password must be at least 4 characters." });
-        return;
-      }
       await dbUpdateUserProfile(userId, {
         displayName: sanitizeDisplayName(data.displayName, user.displayName),
         bio:
@@ -468,7 +487,6 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
             ? data.bio.replace(/[\r\n\t<>]/g, "").trim().slice(0, 140)
             : user.bio,
         avatarColor: sanitizeColor(data.avatarColor || user.avatarColor),
-        ...(newPassword ? { passwordHash: hashPassword(newPassword) } : {}),
       });
       const updated = await dbGetUserById(userId);
       if (!updated) return;
@@ -477,6 +495,45 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
       if (threads.length) {
         io.to(threads.map((t) => userRoom(peerOf(t, userId)))).emit("dm:refresh");
       }
+    });
+
+    on("user:account-info", async (userId, _data, ack) => {
+      const user = await dbGetUserById(userId);
+      ack({
+        ok: true,
+        hasPassword: Boolean(
+          user && !user.isGuest && user.passwordHash !== GOOGLE_ONLY
+        ),
+      });
+    });
+
+    on("user:change-password", async (userId, data, ack) => {
+      const user = await dbGetUserById(userId);
+      if (!user || user.isGuest || user.passwordHash === GOOGLE_ONLY) {
+        ack({ ok: false, error: "This account doesn't use a password." });
+        return;
+      }
+      const newPassword = str(data.newPassword);
+      const problem = passwordProblem(newPassword, user.username);
+      if (problem) {
+        ack({ ok: false, error: problem });
+        return;
+      }
+      const limits = passwordChangeLimits(userId);
+      const wait = takeAttempt(limits);
+      if (wait > 0) {
+        ack({ ok: false, error: waitMessage(wait) });
+        return;
+      }
+      if (!(await verifyPassword(str(data.currentPassword), user.passwordHash))) {
+        ack({ ok: false, error: "Your current password is wrong." });
+        return;
+      }
+      refundAttempt(limits);
+      const passwordHash = await hashPassword(newPassword);
+      await dbSetPassword(userId, passwordHash);
+      ack({ ok: true, newToken: issueToken({ ...user, passwordHash }) });
+      endOtherSessions(userId);
     });
 
     /** Turns a guest into a permanent account without losing any chats. */
@@ -492,17 +549,24 @@ export function attachRealtime(httpServer: HttpServer, dev: boolean): void {
         ack({ ok: false, error: "Username must be at least 3 letters or numbers." });
         return;
       }
-      if (password.length < 4) {
-        ack({ ok: false, error: "Password must be at least 4 characters." });
+      const problem = passwordProblem(password, username);
+      if (problem) {
+        ack({ ok: false, error: problem });
         return;
       }
       if (await dbGetUserByUsername(username)) {
         ack({ ok: false, error: "Username is already taken." });
         return;
       }
-      await dbClaimGuestAccount(userId, username, hashPassword(password));
+      await dbClaimGuestAccount(userId, username, await hashPassword(password));
       const updated = await dbGetUserById(userId);
-      ack({ ok: true, user: updated ? toPublicUser(updated, true) : null });
+      if (!updated) return;
+      ack({
+        ok: true,
+        user: toPublicUser(updated, true),
+        newToken: issueToken(updated),
+      });
+      endOtherSessions(userId);
     });
 
     // ---- Threads ----

@@ -9,7 +9,8 @@ import {
   dbCreateUser,
   dbGetMediaMeta,
   dbGetMediaRange,
-  dbGetUserByGoogleIdOrEmail,
+  dbGetUserByEmail,
+  dbGetUserByGoogleId,
   dbGetUserByUsername,
   dbGetUserByUsernameOrEmail,
   dbLinkGoogleAccount,
@@ -21,20 +22,30 @@ import {
 } from "./src/lib/db";
 import { attachRealtime } from "./src/server/realtime";
 import {
+  clientNetwork,
+  loginLimits,
+  newAccountLimits,
+  refundAttempt,
+  takeAttempt,
+  waitMessage,
+} from "./src/server/limits";
+import {
+  createOAuthState,
+  GOOGLE_ONLY,
   hashPassword,
+  passwordProblem,
+  readOAuthState,
   safeNextPath,
   sanitizeColor,
   sanitizeDisplayName,
   sanitizeUsername,
   setAuthSecret,
   signMediaId,
-  signOAuthState,
-  signToken,
+  unusablePassword,
   verifyMediaRequest,
-  verifyOAuthState,
   verifyPassword,
-  verifyToken,
 } from "./src/server/security";
+import { issueToken, resolveSession } from "./src/server/session";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "localhost";
@@ -50,6 +61,26 @@ function sendJson(
 ): void {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+function sendTooMany(res: ServerResponse, waitMs: number): void {
+  res.setHeader("Retry-After", Math.ceil(waitMs / 1000));
+  sendJson(res, 429, { ok: false, error: waitMessage(waitMs) });
+}
+
+const OAUTH_COOKIE = "kavach_oauth";
+
+function oauthCookie(origin: string, value: string, maxAge: number): string {
+  const secure = origin.startsWith("https:") ? "; Secure" : "";
+  return `${OAUTH_COOKIE}=${value}; Path=/api/auth/google; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+function readCookie(req: IncomingMessage, name: string): string {
+  const pair = (req.headers.cookie || "")
+    .split(";")
+    .map((p) => p.trim())
+    .find((p) => p.startsWith(`${name}=`));
+  return pair ? pair.slice(name.length + 1) : "";
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -142,11 +173,9 @@ app.prepare().then(async () => {
           });
           return;
         }
-        if (password.length < 4) {
-          sendJson(res, 400, {
-            ok: false,
-            error: "Password must be at least 4 characters.",
-          });
+        const problem = passwordProblem(password, username);
+        if (problem) {
+          sendJson(res, 400, { ok: false, error: problem });
           return;
         }
         const existing = await dbGetUserByUsername(username);
@@ -157,11 +186,16 @@ app.prepare().then(async () => {
           });
           return;
         }
+        const wait = takeAttempt(newAccountLimits(clientNetwork(req)));
+        if (wait > 0) {
+          sendTooMany(res, wait);
+          return;
+        }
         const user: StoredUser = {
           id: crypto.randomUUID(),
           username,
           displayName: sanitizeDisplayName(body.displayName, username),
-          passwordHash: hashPassword(password),
+          passwordHash: await hashPassword(password),
           avatarColor: sanitizeColor(body.avatarColor),
           bio: "",
           isGuest: false,
@@ -170,7 +204,7 @@ app.prepare().then(async () => {
         await dbCreateUser(user);
         sendJson(res, 200, {
           ok: true,
-          token: signToken(user.id),
+          token: issueToken(user),
           user: toPublicUser(user, true),
         });
       } catch (err) {
@@ -197,30 +231,33 @@ app.prepare().then(async () => {
           return;
         }
         const user = await dbGetUserByUsernameOrEmail(identifier);
-        if (!user || user.isGuest) {
+        const limits = loginLimits(
+          user?.id ?? identifier.toLowerCase().slice(0, 160),
+          clientNetwork(req)
+        );
+        const wait = takeAttempt(limits);
+        if (wait > 0) {
+          sendTooMany(res, wait);
+          return;
+        }
+        const matches = await verifyPassword(password, user?.passwordHash);
+        if (!user || user.isGuest || !matches) {
+          // The same answer in every case, so it doesn't confirm who has an
+          // account or how they sign in
           sendJson(res, 401, {
             ok: false,
-            error: "Account not found. Check your username or Sign up.",
+            error: `Wrong username or password.${
+              process.env.GOOGLE_CLIENT_ID?.trim()
+                ? " If you joined with Google, use Continue with Google."
+                : ""
+            }`,
           });
           return;
         }
-        if (user.passwordHash === "GOOGLE_OAUTH_ONLY") {
-          sendJson(res, 401, {
-            ok: false,
-            error: "This account uses Google Sign-In. Click Continue with Google.",
-          });
-          return;
-        }
-        if (!verifyPassword(password, user.passwordHash)) {
-          sendJson(res, 401, {
-            ok: false,
-            error: "Incorrect password. Please try again.",
-          });
-          return;
-        }
+        refundAttempt(limits);
         sendJson(res, 200, {
           ok: true,
-          token: signToken(user.id),
+          token: issueToken(user),
           user: toPublicUser(user, true),
         });
       } catch (err) {
@@ -236,6 +273,11 @@ app.prepare().then(async () => {
     if (reqUrl.pathname === "/api/auth/guest" && req.method === "POST") {
       try {
         const body = await readJsonBody(req);
+        const wait = takeAttempt(newAccountLimits(clientNetwork(req)));
+        if (wait > 0) {
+          sendTooMany(res, wait);
+          return;
+        }
         const suffix = crypto.randomBytes(3).toString("hex");
         const username = `guest_${suffix}`;
         const displayName = sanitizeDisplayName(
@@ -246,7 +288,7 @@ app.prepare().then(async () => {
           id: crypto.randomUUID(),
           username,
           displayName,
-          passwordHash: hashPassword(crypto.randomBytes(16).toString("hex")),
+          passwordHash: unusablePassword(),
           avatarColor: sanitizeColor(body.avatarColor),
           bio: "",
           isGuest: true,
@@ -255,7 +297,7 @@ app.prepare().then(async () => {
         await dbCreateUser(user);
         sendJson(res, 200, {
           ok: true,
-          token: signToken(user.id),
+          token: issueToken(user),
           user: toPublicUser(user, true),
         });
       } catch (err) {
@@ -280,8 +322,21 @@ app.prepare().then(async () => {
         return;
       }
 
-      const redirectUri = `${getRequestOrigin(req)}/api/auth/google/callback`;
-      const state = signOAuthState(nextPath);
+      const origin = getRequestOrigin(req);
+      // Google always returns to the configured address, so start there too:
+      // the cookie set below is only sent back to the same host
+      const here = req.headers["x-forwarded-host"] || req.headers.host;
+      if (new URL(origin).host !== here && !reqUrl.searchParams.has("moved")) {
+        res.writeHead(302, {
+          Location: `${origin}/api/auth/google?moved=1&next=${encodeURIComponent(nextPath)}`,
+        });
+        res.end();
+        return;
+      }
+
+      const redirectUri = `${origin}/api/auth/google/callback`;
+      const { state, nonce } = createOAuthState(nextPath);
+      res.setHeader("Set-Cookie", oauthCookie(origin, nonce, 600));
       const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       authUrl.searchParams.set("client_id", clientId);
       authUrl.searchParams.set("redirect_uri", redirectUri);
@@ -300,15 +355,18 @@ app.prepare().then(async () => {
       req.method === "GET"
     ) {
       const stateParam = reqUrl.searchParams.get("state") || "";
-      const verifiedState = verifyOAuthState(stateParam);
-      const nextPath = verifiedState?.next || "/";
+      const { next: nextPath, valid } = readOAuthState(
+        stateParam,
+        readCookie(req, OAUTH_COOKIE)
+      );
+      res.setHeader("Set-Cookie", oauthCookie(getRequestOrigin(req), "", 0));
 
       const errorParam = reqUrl.searchParams.get("error");
       const code = reqUrl.searchParams.get("code");
-      if (errorParam || !code || !verifiedState) {
+      if (errorParam || !code || !valid) {
         res.writeHead(302, {
           Location: `${nextPath}?auth_error=${encodeURIComponent(
-            "Google sign-in was cancelled or invalid."
+            "Google sign-in didn't finish. Please try again."
           )}`,
         });
         res.end();
@@ -356,41 +414,45 @@ app.prepare().then(async () => {
         const profile = (await profileRes.json()) as {
           sub?: string;
           email?: string;
+          email_verified?: boolean;
           name?: string;
         };
         if (!profileRes.ok || !profile.sub) {
           throw new Error("Could not fetch Google profile");
         }
 
-        let user = await dbGetUserByGoogleIdOrEmail(
-          profile.sub,
-          profile.email
-        );
-        if (user) {
-          if (!user.googleId) {
-            await dbLinkGoogleAccount(user.id, profile.sub, profile.email);
-          }
-        } else {
-          const emailPrefix = profile.email
-            ? profile.email.split("@")[0]
+        // An unverified address could belong to someone else
+        const email =
+          profile.email && profile.email_verified === true
+            ? profile.email.trim().toLowerCase()
+            : null;
+        let user = await dbGetUserByGoogleId(profile.sub);
+        const sameEmail = !user && email ? await dbGetUserByEmail(email) : null;
+        if (sameEmail && !sameEmail.googleId) {
+          await dbLinkGoogleAccount(sameEmail.id, profile.sub, email);
+          user = sameEmail;
+        }
+        if (!user) {
+          const emailPrefix = email
+            ? email.split("@")[0]
             : profile.name || "user";
           const username = await generateUniqueUsername(emailPrefix);
           user = {
             id: crypto.randomUUID(),
             username,
             displayName: sanitizeDisplayName(profile.name, username),
-            passwordHash: "GOOGLE_OAUTH_ONLY",
+            passwordHash: GOOGLE_ONLY,
             avatarColor: sanitizeColor(undefined),
             bio: "",
             isGuest: false,
-            email: profile.email || null,
+            email: sameEmail ? null : email,
             googleId: profile.sub,
             createdAt: Date.now(),
           };
           await dbCreateUser(user);
         }
 
-        const sessionToken = signToken(user.id);
+        const sessionToken = issueToken(user);
         res.writeHead(302, {
           Location: `${nextPath}#auth_token=${encodeURIComponent(
             sessionToken
@@ -417,8 +479,8 @@ app.prepare().then(async () => {
           typeof req.headers["x-auth-token"] === "string"
             ? req.headers["x-auth-token"]
             : "";
-        const userId = verifyToken(token);
-        if (!userId) {
+        const session = await resolveSession(token);
+        if (!session) {
           res.writeHead(401, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: false, error: "Unauthorized." }));
           return;
@@ -475,7 +537,7 @@ app.prepare().then(async () => {
 
         const mediaId = crypto.randomUUID();
         const buffer = Buffer.concat(chunks);
-        await dbSaveMedia(mediaId, userId, contentType, buffer);
+        await dbSaveMedia(mediaId, session.user.id, contentType, buffer);
         const sig = signMediaId(mediaId);
 
         res.writeHead(200, { "Content-Type": "application/json" });

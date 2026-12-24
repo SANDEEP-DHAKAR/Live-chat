@@ -20,6 +20,13 @@ Built with Next.js, Socket.IO, WebRTC and TiDB (MySQL-compatible).
 - Unsending deletes the message and its file from the server. Copies already saved or cached on someone's device cannot be recalled.
 - Calls connect devices directly when possible, so participants' IP addresses can be visible to each other.
 
+## Sign-in security
+
+- Wrong passwords are limited per account and per network. The counts live in memory, so they reset when the server restarts. Set `TRUST_PROXY_HOPS` (see `.env.example`) to match your hosting.
+- Changing a password needs the current one, and logs out every other device.
+- Sessions end after 30 days without use (180 for guests, who cannot log back in).
+- There is no "forgot password" yet.
+
 ## Running locally
 
 ```bash
@@ -40,5 +47,6 @@ Browsers allow the microphone and camera only over HTTPS. Set the `TURN_*` value
 - `server.ts`: HTTP server, sign-in and media routes
 - `src/server/realtime.ts`: chat, presence and call events
 - `src/server/security.ts`: passwords, tokens and signed links
+- `src/server/session.ts` and `limits.ts`: session checks and attempt limits
 - `src/lib/db.ts`: storage
 - `src/components/`: interface; `CallOverlay.tsx` holds the WebRTC code

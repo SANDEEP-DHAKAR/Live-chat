@@ -40,13 +40,11 @@ export function PasswordField({
   value,
   onChange,
   isNew,
-  required = true,
   label = "Password",
 }: {
   value: string;
   onChange: (value: string) => void;
   isNew: boolean;
-  required?: boolean;
   label?: string;
 }) {
   const [visible, setVisible] = useState(false);
@@ -58,8 +56,8 @@ export function PasswordField({
           type={visible ? "text" : "password"}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          required={required}
-          minLength={isNew ? 4 : undefined}
+          required
+          minLength={isNew ? 8 : undefined}
           autoComplete={isNew ? "new-password" : "current-password"}
           className="field pr-12"
         />
@@ -72,6 +70,11 @@ export function PasswordField({
           {visible ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
         </button>
       </span>
+      {isNew && (
+        <span className="mt-1.5 block text-sm text-muted">
+          At least 8 characters
+        </span>
+      )}
     </label>
   );
 }
@@ -96,7 +99,10 @@ export function AuthScreen({
   onSubmit: (request: AuthRequest) => void;
   onGoogle: (draft: string) => void;
 }) {
-  const [mode, setMode] = useState<Mode>(target ? "guest" : "signup");
+  const [mode, setMode] = useState<Mode>(
+    // An error here comes from an earlier sign-in, so they have an account
+    target ? "guest" : error ? "login" : "signup"
+  );
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const [username, setUsername] = useState("");

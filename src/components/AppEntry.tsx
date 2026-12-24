@@ -20,7 +20,10 @@ interface ResumeAck {
   ok?: boolean;
   user?: PublicUser;
   expired?: boolean;
+  newToken?: string;
 }
+
+const SESSION_ENDED = "You've been logged out. Log in again to continue.";
 
 function takeFirstMessage(to: string): FirstMessage | null {
   try {
@@ -89,6 +92,7 @@ export function AppEntry({ targetUsername }: { targetUsername?: string }) {
         .timeout(10000)
         .emitWithAck("auth:resume", { token });
       if (res.ok && res.user) {
+        token = res.newToken ?? token;
         // Sent again on every automatic reconnect, so the session survives drops
         socket.auth = { token };
         localStorage.setItem(TOKEN_KEY, token);
@@ -113,7 +117,11 @@ export function AppEntry({ targetUsername }: { targetUsername?: string }) {
         const redirectError = readRedirectResult();
         if (redirectError) setError(redirectError);
         const token = localStorage.getItem(TOKEN_KEY);
-        if (token && (await startSession(token)).ok) return;
+        if (token) {
+          const res = await startSession(token);
+          if (res.ok) return;
+          if (res.expired) setError(SESSION_ENDED);
+        }
         if (targetUsername) {
           const socket = await ensureSocket();
           const res: { ok?: boolean; user?: PublicUser } = await socket
@@ -131,6 +139,13 @@ export function AppEntry({ targetUsername }: { targetUsername?: string }) {
       active = false;
     };
   }, [ensureSocket, startSession, targetUsername]);
+
+  /** Switches to a replacement token, e.g. after a password change. */
+  const adoptToken = useCallback((token: string) => {
+    localStorage.setItem(TOKEN_KEY, token);
+    if (socketRef.current) socketRef.current.auth = { token };
+    setSession((prev) => prev && { ...prev, token });
+  }, []);
 
   // Socket.IO stops retrying when the server refuses the handshake (for example
   // while its database is briefly unavailable), so keep trying ourselves.
@@ -185,13 +200,30 @@ export function AppEntry({ targetUsername }: { targetUsername?: string }) {
     }
   };
 
-  const signOut = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
+  const closeSession = useCallback(() => {
     socketRef.current?.disconnect();
     socketRef.current = null;
     setSession(null);
     setUser(null);
   }, []);
+
+  const signOut = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    closeSession();
+  }, [closeSession]);
+
+  const currentToken = session?.token;
+  const endSession = useCallback(() => {
+    const stored = localStorage.getItem(TOKEN_KEY);
+    // Another tab of this browser may already hold a newer session
+    if (stored && stored !== currentToken) {
+      window.location.reload();
+      return;
+    }
+    localStorage.removeItem(TOKEN_KEY);
+    closeSession();
+    setError(SESSION_ENDED);
+  }, [closeSession, currentToken]);
 
   if (session && user) {
     return (
@@ -202,7 +234,9 @@ export function AppEntry({ targetUsername }: { targetUsername?: string }) {
         initialUsername={targetUsername ?? null}
         firstMessage={session.firstMessage}
         onUpdateUser={setUser}
+        onNewToken={adoptToken}
         onSignOut={signOut}
+        onSessionEnded={endSession}
       />
     );
   }

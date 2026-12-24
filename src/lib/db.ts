@@ -371,28 +371,41 @@ export async function dbGetUserByUsernameOrEmail(
   return null;
 }
 
-export async function dbGetUserByGoogleIdOrEmail(
-  googleId: string,
-  email?: string | null
+async function findUser(
+  column: "google_id" | "email",
+  value: string,
+  matches: (user: StoredUser) => boolean
 ): Promise<StoredUser | null> {
-  const cleanEmail = email?.trim().toLowerCase() || null;
   if (pool && dbEnabled) {
     const [rows] = await pool.query<RowDataPacket[]>(
-      cleanEmail
-        ? `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
-           FROM users WHERE google_id = ? OR email = ? LIMIT 1`
-        : `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
-           FROM users WHERE google_id = ? LIMIT 1`,
-      cleanEmail ? [googleId, cleanEmail] : [googleId]
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
+       FROM users WHERE ${column} = ? LIMIT 1`,
+      [value]
     );
     return rows.length ? mapUserRow(rows[0]) : null;
   }
-  for (const u of memUsersById.values()) {
-    if (u.googleId === googleId || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
-      return u;
-    }
+  return [...memUsersById.values()].find(matches) ?? null;
+}
+
+export const dbGetUserByGoogleId = (googleId: string) =>
+  findUser("google_id", googleId, (u) => u.googleId === googleId);
+
+export const dbGetUserByEmail = (email: string) =>
+  findUser("email", email, (u) => u.email?.toLowerCase() === email);
+
+export async function dbSetPassword(
+  userId: string,
+  passwordHash: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE users SET password_hash = ? WHERE id = ?`, [
+      passwordHash,
+      userId,
+    ]);
+    return;
   }
-  return null;
+  const u = memUsersById.get(userId);
+  if (u) u.passwordHash = passwordHash;
 }
 
 export async function dbLinkGoogleAccount(
@@ -416,40 +429,17 @@ export async function dbLinkGoogleAccount(
 
 export async function dbUpdateUserProfile(
   userId: string,
-  patch: {
-    displayName: string;
-    bio: string;
-    avatarColor: string;
-    passwordHash?: string;
-  }
+  patch: { displayName: string; bio: string; avatarColor: string }
 ): Promise<void> {
   if (pool && dbEnabled) {
-    if (patch.passwordHash) {
-      await pool.query(
-        `UPDATE users SET display_name = ?, bio = ?, avatar_color = ?, password_hash = ? WHERE id = ?`,
-        [
-          patch.displayName,
-          patch.bio,
-          patch.avatarColor,
-          patch.passwordHash,
-          userId,
-        ]
-      );
-    } else {
-      await pool.query(
-        `UPDATE users SET display_name = ?, bio = ?, avatar_color = ? WHERE id = ?`,
-        [patch.displayName, patch.bio, patch.avatarColor, userId]
-      );
-    }
+    await pool.query(
+      `UPDATE users SET display_name = ?, bio = ?, avatar_color = ? WHERE id = ?`,
+      [patch.displayName, patch.bio, patch.avatarColor, userId]
+    );
     return;
   }
   const u = memUsersById.get(userId);
-  if (u) {
-    u.displayName = patch.displayName;
-    u.bio = patch.bio;
-    u.avatarColor = patch.avatarColor;
-    if (patch.passwordHash) u.passwordHash = patch.passwordHash;
-  }
+  if (u) Object.assign(u, patch);
 }
 
 export async function dbGetUserById(id: string): Promise<StoredUser | null> {

@@ -52,7 +52,9 @@ export function MessengerApp({
   initialUsername,
   firstMessage,
   onUpdateUser,
+  onNewToken,
   onSignOut,
+  onSessionEnded,
 }: {
   socket: Socket;
   authToken: string;
@@ -60,7 +62,9 @@ export function MessengerApp({
   initialUsername: string | null;
   firstMessage: FirstMessage | null;
   onUpdateUser: (user: PublicUser) => void;
+  onNewToken: (token: string) => void;
   onSignOut: () => void;
+  onSessionEnded: () => void;
 }) {
   const myId = currentUser.id;
   const [threads, setThreads] = useState<DmThreadSummary[] | null>(null);
@@ -306,8 +310,9 @@ export function MessengerApp({
     const handlers: Record<string, (data: never) => void> = {
       connect: () => setOnline(true),
       disconnect: () => setOnline(false),
-      "session:invalid": () => onSignOut(),
-      "session:ready": () => {
+      "session:invalid": () => onSessionEnded(),
+      "session:ready": (d: { newToken?: string }) => {
+        if (d.newToken) onNewToken(d.newToken);
         refreshThreads();
         resync();
       },
@@ -397,7 +402,7 @@ export function MessengerApp({
         socket.off(event, handler as (data: unknown) => void);
       }
     };
-  }, [socket, myId, refreshThreads, markSeen, onSignOut]);
+  }, [socket, myId, refreshThreads, markSeen, onNewToken, onSessionEnded]);
 
   const stopTyping = useCallback(() => {
     if (!sentTypingRef.current) return;
@@ -634,6 +639,7 @@ export function MessengerApp({
           socket={socket}
           user={currentUser}
           onUpdateUser={onUpdateUser}
+          onNewToken={onNewToken}
           onSignOut={onSignOut}
           onClose={() => setSettingsOpen(false)}
         />
