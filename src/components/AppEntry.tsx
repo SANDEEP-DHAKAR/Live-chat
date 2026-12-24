@@ -2,233 +2,233 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { AuthScreen } from "@/components/AuthScreen";
+import { AuthScreen, type AuthRequest } from "@/components/AuthScreen";
 import { MessengerApp } from "@/components/MessengerApp";
 import type { PublicUser } from "@/lib/types";
 
-const TOKEN_STORAGE_KEY = "kavach_session_token";
+const TOKEN_KEY = "kavach_session_token";
+const FIRST_MESSAGE_KEY = "kavach_first_message";
 
-export function AppEntry({
-  targetUsername,
-}: {
-  targetUsername?: string;
-}) {
-  const [socket, setSocket] = useState<Socket | null>(null);
-  const [authToken, setAuthToken] = useState<string>("");
-  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
-  const [targetProfile, setTargetProfile] = useState<PublicUser | null>(null);
+export interface FirstMessage {
+  to: string;
+  text: string;
+  /** True when they pressed Send; otherwise it is only kept as a draft. */
+  send: boolean;
+}
+
+interface ResumeAck {
+  ok?: boolean;
+  user?: PublicUser;
+  expired?: boolean;
+}
+
+function takeFirstMessage(to: string): FirstMessage | null {
+  try {
+    const raw = sessionStorage.getItem(FIRST_MESSAGE_KEY);
+    sessionStorage.removeItem(FIRST_MESSAGE_KEY);
+    const saved = raw ? (JSON.parse(raw) as FirstMessage) : null;
+    return saved?.to === to && saved.text ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads what the Google sign-in redirect left in the address bar. */
+function readRedirectResult(): string | null {
+  const url = new URL(window.location.href);
+  const error = url.searchParams.get("auth_error");
+  const token = url.hash.startsWith("#auth_token=")
+    ? decodeURIComponent(url.hash.slice("#auth_token=".length))
+    : "";
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (error || token) {
+    url.searchParams.delete("auth_error");
+    window.history.replaceState(null, "", url.pathname + url.search);
+  }
+  return error;
+}
+
+export function AppEntry({ targetUsername }: { targetUsername?: string }) {
+  const [session, setSession] = useState<{
+    socket: Socket;
+    token: string;
+    firstMessage: FirstMessage | null;
+  } | null>(null);
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [target, setTarget] = useState<PublicUser | null>(null);
   const [booting, setBooting] = useState(true);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
   const ensureSocket = useCallback(async (): Promise<Socket> => {
-    if (socketRef.current && socketRef.current.connected) {
-      return socketRef.current;
-    }
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-    }
-    const s = io({
+    if (socketRef.current?.connected) return socketRef.current;
+    socketRef.current?.disconnect();
+    const socket = io({
       path: "/api/socket",
       transports: ["websocket", "polling"],
     });
-    socketRef.current = s;
-
+    socketRef.current = socket;
     await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(
-        () => reject(new Error("Live server connection timed out.")),
+      const timer = setTimeout(
+        () => reject(new Error("Couldn't reach the server. Try again.")),
         10000
       );
-      s.once("connect", () => {
-        clearTimeout(t);
+      socket.once("connect", () => {
+        clearTimeout(timer);
         resolve();
       });
-      s.once("connect_error", (err) => {
-        clearTimeout(t);
-        reject(err);
-      });
     });
-    return s;
+    return socket;
   }, []);
+
+  const startSession = useCallback(
+    async (token: string): Promise<ResumeAck> => {
+      const socket = await ensureSocket();
+      const res: ResumeAck = await socket
+        .timeout(10000)
+        .emitWithAck("auth:resume", { token });
+      if (res.ok && res.user) {
+        // Sent again on every automatic reconnect, so the session survives drops
+        socket.auth = { token };
+        localStorage.setItem(TOKEN_KEY, token);
+        setUser(res.user);
+        setSession({
+          socket,
+          token,
+          firstMessage: targetUsername ? takeFirstMessage(targetUsername) : null,
+        });
+      } else if (res.expired) {
+        localStorage.removeItem(TOKEN_KEY);
+      }
+      return res;
+    },
+    [ensureSocket, targetUsername]
+  );
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        // Read Google OAuth callback hash or error
-        if (typeof window !== "undefined") {
-          const url = new URL(window.location.href);
-          const authErr = url.searchParams.get("auth_error");
-          if (authErr && active) {
-            setError(authErr);
-            url.searchParams.delete("auth_error");
-            window.history.replaceState(null, "", url.pathname + url.search);
-          }
-
-          if (window.location.hash.startsWith("#auth_token=")) {
-            const oauthToken = decodeURIComponent(
-              window.location.hash.slice("#auth_token=".length)
-            );
-            if (oauthToken) {
-              localStorage.setItem(TOKEN_STORAGE_KEY, oauthToken);
-            }
-            window.history.replaceState(
-              null,
-              "",
-              window.location.pathname + window.location.search
-            );
-          }
-        }
-
-        const s = await ensureSocket();
-        if (!active) return;
-
+        const redirectError = readRedirectResult();
+        if (redirectError) setError(redirectError);
+        const token = localStorage.getItem(TOKEN_KEY);
+        if (token && (await startSession(token)).ok) return;
         if (targetUsername) {
-          s.emit(
-            "auth:lookup-username",
-            { username: targetUsername },
-            (res: { ok?: boolean; user?: PublicUser }) => {
-              if (active && res?.ok && res.user) {
-                setTargetProfile(res.user);
-              }
-            }
-          );
-        }
-
-        const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-        if (savedToken) {
-          await new Promise<void>((resolve) => {
-            s.emit(
-              "auth:resume",
-              { token: savedToken },
-              (res: { ok?: boolean; user?: PublicUser }) => {
-                if (active && res?.ok && res.user) {
-                  setSocket(s);
-                  setAuthToken(savedToken);
-                  setCurrentUser(res.user);
-                } else {
-                  localStorage.removeItem(TOKEN_STORAGE_KEY);
-                }
-                resolve();
-              }
-            );
-          });
+          const socket = await ensureSocket();
+          const res: { ok?: boolean; user?: PublicUser } = await socket
+            .timeout(10000)
+            .emitWithAck("auth:lookup-username", { username: targetUsername });
+          if (active && res.ok && res.user) setTarget(res.user);
         }
       } catch {
-        // Initial connection failed; user can still submit form
+        if (active) setError("Couldn't reach the server. Check your connection.");
       } finally {
         if (active) setBooting(false);
       }
     })();
-
     return () => {
       active = false;
     };
-  }, [ensureSocket, targetUsername]);
+  }, [ensureSocket, startSession, targetUsername]);
 
-  const handleHttpAuth = async (
-    endpoint: "/api/auth/login" | "/api/auth/signup" | "/api/auth/guest",
-    payload: Record<string, string>
-  ) => {
+  // Socket.IO stops retrying when the server refuses the handshake (for example
+  // while its database is briefly unavailable), so keep trying ourselves.
+  useEffect(() => {
+    const socket = session?.socket;
+    if (!socket) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onConnectError = () => {
+      if (socket.active) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => socket.connect(), 3000);
+    };
+    socket.on("connect_error", onConnectError);
+    return () => {
+      clearTimeout(timer);
+      socket.off("connect_error", onConnectError);
+    };
+  }, [session]);
+
+  const saveFirstMessage = (text: string, send: boolean) => {
+    if (!targetUsername || !text.trim()) return;
+    const message: FirstMessage = { to: targetUsername, text: text.trim(), send };
+    sessionStorage.setItem(FIRST_MESSAGE_KEY, JSON.stringify(message));
+  };
+
+  const authenticate = async (request: AuthRequest) => {
     setError(null);
-    setIsSubmitting(true);
+    setSubmitting(true);
     try {
-      const res = await fetch(endpoint, {
+      saveFirstMessage(request.firstMessage, true);
+      const res = await fetch(`/api/auth/${request.mode}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(request.fields),
       });
-
       const data = (await res.json()) as {
         ok?: boolean;
         error?: string;
         token?: string;
-        user?: PublicUser;
       };
-
-      if (!res.ok || !data.ok || !data.token || !data.user) {
-        setError(data.error || "Authentication failed.");
+      if (!data.ok || !data.token) {
+        setError(data.error || "Couldn't sign you in.");
         return;
       }
-
-      const s = await ensureSocket();
-      const resumeAck = await new Promise<{ ok?: boolean; error?: string }>(
-        (resolve) => {
-          s.emit(
-            "auth:resume",
-            { token: data.token },
-            (ack: { ok?: boolean; error?: string }) => resolve(ack)
-          );
-        }
-      );
-
-      if (!resumeAck?.ok) {
-        setError(resumeAck?.error || "Could not connect live chat session.");
-        return;
+      if (!(await startSession(data.token)).ok) {
+        setError("Couldn't open your chats. Try again.");
       }
-
-      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
-      setSocket(s);
-      setAuthToken(data.token);
-      setCurrentUser(data.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Connection failed.");
+    } catch {
+      setError("Couldn't reach the server. Check your connection.");
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  const signOut = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
     socketRef.current?.disconnect();
     socketRef.current = null;
-    setSocket(null);
-    setAuthToken("");
-    setCurrentUser(null);
-  };
+    setSession(null);
+    setUser(null);
+  }, []);
 
-  if (booting) {
+  if (session && user) {
     return (
-      <div className="min-h-screen bg-[#050507] flex items-center justify-center text-xs text-zinc-500">
-        Loading Kavach...
-      </div>
+      <MessengerApp
+        socket={session.socket}
+        authToken={session.token}
+        currentUser={user}
+        initialUsername={targetUsername ?? null}
+        firstMessage={session.firstMessage}
+        onUpdateUser={setUser}
+        onSignOut={signOut}
+      />
     );
   }
 
-  if (socket && currentUser) {
+  if (booting) {
     return (
-      <MessengerApp
-        socket={socket}
-        authToken={authToken}
-        currentUser={currentUser}
-        initialDmUsername={targetUsername || null}
-        onUpdateUser={(u) => setCurrentUser(u)}
-        onLogout={handleLogout}
-      />
+      <div className="flex min-h-dvh items-center justify-center text-muted">
+        Opening Kavach…
+      </div>
     );
   }
 
   return (
     <AuthScreen
-      targetProfile={targetProfile}
-      targetUsernameLabel={targetUsername}
-      isSubmitting={isSubmitting}
+      targetUsername={targetUsername}
+      target={target}
+      submitting={submitting}
       error={error}
       onClearError={() => setError(null)}
-      onLogin={(username, password) =>
-        void handleHttpAuth("/api/auth/login", { username, password })
-      }
-      onSignup={(username, displayName, password) =>
-        void handleHttpAuth("/api/auth/signup", {
-          username,
-          displayName,
-          password,
-        })
-      }
-      onGuest={(displayName) =>
-        void handleHttpAuth("/api/auth/guest", { displayName })
-      }
+      onSubmit={authenticate}
+      onGoogle={(draft) => {
+        saveFirstMessage(draft, false);
+        window.location.href = `/api/auth/google?next=${encodeURIComponent(
+          window.location.pathname
+        )}`;
+      }}
     />
   );
 }

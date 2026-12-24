@@ -38,7 +38,13 @@ const memBlocks = new Set<string>(); // `${blockerId}::${blockedId}`
 const memConfig = new Map<string, string>();
 const memMedia = new Map<
   string,
-  { mimeType: string; buffer: Buffer; createdAt: number }
+  {
+    mimeType: string;
+    buffer: Buffer;
+    createdAt: number;
+    uploaderId: string;
+    deleteAt: number | null;
+  }
 >();
 
 const MEDIA_CHUNK_SIZE = 512 * 1024; // 512 KB per row (safe for TiDB row limits)
@@ -205,9 +211,26 @@ export async function initDb(): Promise<boolean> {
         mime_type VARCHAR(128) NOT NULL,
         total_size INT NOT NULL,
         chunk_count INT NOT NULL,
-        created_at BIGINT NOT NULL
+        created_at BIGINT NOT NULL,
+        delete_at BIGINT NULL,
+        INDEX idx_delete_at (delete_at)
       )
     `);
+
+    // Safe migration for pre-existing TiDB media_files table
+    for (const alterSql of [
+      `ALTER TABLE media_files ADD COLUMN delete_at BIGINT NULL`,
+      `ALTER TABLE media_files ADD INDEX idx_delete_at (delete_at)`,
+    ]) {
+      try {
+        await pool.query(alterSql);
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code !== "ER_DUP_FIELDNAME" && code !== "ER_DUP_KEYNAME") {
+          console.error("> media_files migration failed:", err);
+        }
+      }
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS media_chunks (
@@ -441,6 +464,46 @@ export async function dbGetUserById(id: string): Promise<StoredUser | null> {
   return memUsersById.get(id) || null;
 }
 
+export async function dbGetUsersByIds(
+  ids: string[]
+): Promise<Map<string, StoredUser>> {
+  const found = new Map<string, StoredUser>();
+  if (ids.length === 0) return found;
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, username, display_name, password_hash, avatar_color, bio, is_guest, email, google_id, created_at
+       FROM users WHERE id IN (?)`,
+      [ids]
+    );
+    for (const r of rows) found.set(String(r.id), mapUserRow(r));
+    return found;
+  }
+  for (const id of ids) {
+    const u = memUsersById.get(id);
+    if (u) found.set(id, u);
+  }
+  return found;
+}
+
+export async function dbClaimGuestAccount(
+  userId: string,
+  username: string,
+  passwordHash: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE users SET username = ?, password_hash = ?, is_guest = 0, bio = '' WHERE id = ? AND is_guest = 1`,
+      [username, passwordHash, userId]
+    );
+    return;
+  }
+  const u = memUsersById.get(userId);
+  if (!u) return;
+  memUsersByName.delete(u.username);
+  Object.assign(u, { username, passwordHash, isGuest: false, bio: "" });
+  memUsersByName.set(username, u);
+}
+
 export async function dbSearchUsers(
   query: string,
   excludeUserId: string,
@@ -670,6 +733,21 @@ export async function dbGetUserThreads(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+export async function dbSetThreadInitiator(
+  threadId: string,
+  initiatorId: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE dm_threads SET initiator_id = ? WHERE id = ?`, [
+      initiatorId,
+      threadId,
+    ]);
+    return;
+  }
+  const t = memThreads.get(threadId);
+  if (t) t.initiatorId = initiatorId;
+}
+
 export async function dbUpdateThreadStatus(
   threadId: string,
   status: ThreadStatus
@@ -787,20 +865,20 @@ export async function dbSaveMessage(msg: ChatMessage): Promise<void> {
 export async function dbGetMessages(
   scopeType: ChatScopeType,
   scopeId: string,
-  limit = 100
+  limit = 100,
+  before = Number.MAX_SAFE_INTEGER
 ): Promise<ChatMessage[]> {
   const now = Date.now();
   if (pool && dbEnabled) {
-    await pool.query(
-      `DELETE FROM chat_messages WHERE scope_type = ? AND scope_id = ? AND expires_at IS NOT NULL AND expires_at <= ?`,
-      [scopeType, scopeId, now]
-    );
+    // Expired rows are removed, with their media, by dbPruneExpiredMessages
     const [rows] = await pool.query<RowDataPacket[]>(
       `SELECT * FROM chat_messages
        WHERE scope_type = ? AND scope_id = ?
+         AND (expires_at IS NULL OR expires_at > ?)
+         AND created_at < ?
        ORDER BY created_at DESC
        LIMIT ?`,
-      [scopeType, scopeId, limit]
+      [scopeType, scopeId, now, before, limit]
     );
     return rows.map(mapMsgRow).reverse();
   }
@@ -810,6 +888,7 @@ export async function dbGetMessages(
       (m) =>
         m.scopeType === scopeType &&
         m.scopeId === scopeId &&
+        m.createdAt < before &&
         (m.expiresAt === null || m.expiresAt > now)
     )
     .sort((a, b) => a.createdAt - b.createdAt)
@@ -847,6 +926,15 @@ export async function dbUpdateMessageBody(
   }
 }
 
+export async function dbClearMessageBody(id: string): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(`UPDATE chat_messages SET body = '' WHERE id = ?`, [id]);
+    return;
+  }
+  const m = memMessages.get(id);
+  if (m) m.body = "";
+}
+
 export async function dbUpdateMessageReactions(
   id: string,
   reactions: Record<string, string[]>
@@ -862,30 +950,113 @@ export async function dbUpdateMessageReactions(
   if (m) m.reactions = reactions;
 }
 
+export interface ThreadPreview {
+  last?: Pick<
+    ChatMessage,
+    "id" | "senderId" | "msgType" | "body" | "viewOnce" | "createdAt"
+  >;
+  unread: number;
+}
+
+/** Last message and unread count for many threads, in two queries. */
+export async function dbGetThreadPreviews(
+  threadIds: string[],
+  viewerId: string
+): Promise<Map<string, ThreadPreview>> {
+  const previews = new Map<string, ThreadPreview>();
+  if (threadIds.length === 0) return previews;
+
+  if (pool && dbEnabled) {
+    const [[lastRows], [unreadRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT id, scope_id, sender_id, msg_type, body, view_once, created_at
+         FROM (
+           SELECT id, scope_id, sender_id, msg_type, LEFT(body, 120) AS body,
+             view_once, created_at,
+             ROW_NUMBER() OVER (PARTITION BY scope_id ORDER BY created_at DESC) AS rn
+           FROM chat_messages
+           WHERE scope_type = 'dm' AND scope_id IN (?)
+         ) ranked
+         WHERE rn = 1`,
+        [threadIds]
+      ),
+      pool.query<RowDataPacket[]>(
+        `SELECT scope_id, COUNT(*) AS unread
+         FROM chat_messages
+         WHERE scope_type = 'dm' AND scope_id IN (?) AND sender_id <> ?
+           AND seen_by NOT LIKE ?
+         GROUP BY scope_id`,
+        [threadIds, viewerId, `%"${viewerId}"%`]
+      ),
+    ]);
+    for (const r of lastRows) {
+      previews.set(String(r.scope_id), {
+        last: {
+          id: String(r.id),
+          senderId: String(r.sender_id),
+          msgType: String(r.msg_type) as MessageKind,
+          body: String(r.body),
+          viewOnce: Boolean(r.view_once),
+          createdAt: Number(r.created_at),
+        },
+        unread: 0,
+      });
+    }
+    for (const r of unreadRows) {
+      const preview = previews.get(String(r.scope_id));
+      if (preview) preview.unread = Number(r.unread);
+    }
+    return previews;
+  }
+
+  const wanted = new Set(threadIds);
+  for (const m of memMessages.values()) {
+    if (!wanted.has(m.scopeId)) continue;
+    const preview = previews.get(m.scopeId) ?? { unread: 0 };
+    if (!preview.last || m.createdAt >= preview.last.createdAt) preview.last = m;
+    if (m.senderId !== viewerId && !m.seenBy.includes(viewerId)) {
+      preview.unread += 1;
+    }
+    previews.set(m.scopeId, preview);
+  }
+  return previews;
+}
+
+/** Marks everything the other person sent as seen. Returns the changed ids. */
 export async function dbMarkMessagesSeen(
   scopeType: ChatScopeType,
   scopeId: string,
   viewerId: string
 ): Promise<string[]> {
-  const msgs = await dbGetMessages(scopeType, scopeId, 100);
-  const updatedIds: string[] = [];
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM chat_messages
+       WHERE scope_type = ? AND scope_id = ? AND sender_id <> ? AND seen_by NOT LIKE ?`,
+      [scopeType, scopeId, viewerId, `%"${viewerId}"%`]
+    );
+    const ids = rows.map((r) => String(r.id));
+    if (ids.length) {
+      // A DM has a single reader per message, so the list is always just them
+      await pool.query(`UPDATE chat_messages SET seen_by = ? WHERE id IN (?)`, [
+        JSON.stringify([viewerId]),
+        ids,
+      ]);
+    }
+    return ids;
+  }
 
-  for (const m of msgs) {
-    if (m.senderId !== viewerId && !m.seenBy.includes(viewerId)) {
-      const nextSeen = [...m.seenBy, viewerId];
-      updatedIds.push(m.id);
-      if (pool && dbEnabled) {
-        await pool.query(`UPDATE chat_messages SET seen_by = ? WHERE id = ?`, [
-          JSON.stringify(nextSeen),
-          m.id,
-        ]);
-      } else {
-        const memMsg = memMessages.get(m.id);
-        if (memMsg) memMsg.seenBy = nextSeen;
-      }
+  const ids: string[] = [];
+  for (const m of memMessages.values()) {
+    if (
+      m.scopeId === scopeId &&
+      m.senderId !== viewerId &&
+      !m.seenBy.includes(viewerId)
+    ) {
+      m.seenBy = [...m.seenBy, viewerId];
+      ids.push(m.id);
     }
   }
-  return updatedIds;
+  return ids;
 }
 
 export async function dbMarkMessageViewedOnce(
@@ -918,13 +1089,42 @@ export async function dbDeleteMessage(id: string): Promise<void> {
   memMessages.delete(id);
 }
 
+const MEDIA_BODY_REGEX = /^\/api\/media\/([0-9a-f-]{36})\?/;
+
+async function deleteMediaOfMessages(
+  msgs: Array<{ senderId: string; body: string }>
+): Promise<void> {
+  for (const m of msgs) {
+    const mediaId = MEDIA_BODY_REGEX.exec(m.body)?.[1];
+    if (mediaId) await dbDeleteMedia(mediaId, m.senderId);
+  }
+}
+
+/** Deletes messages matching a fixed SQL condition, along with their media. */
+async function deleteMessagesWhere(
+  db: Pool,
+  condition: string,
+  params: Array<string | number>
+): Promise<void> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT sender_id, body FROM chat_messages
+     WHERE ${condition} AND msg_type IN ('image', 'video') AND body LIKE '/api/media/%'`,
+    params
+  );
+  await deleteMediaOfMessages(
+    rows.map((r) => ({ senderId: String(r.sender_id), body: String(r.body) }))
+  );
+  await db.query(`DELETE FROM chat_messages WHERE ${condition}`, params);
+}
+
 export async function dbDeleteVanishMessagesForScope(
   scopeType: ChatScopeType,
   scopeId: string
 ): Promise<void> {
   if (pool && dbEnabled) {
-    await pool.query(
-      `DELETE FROM chat_messages WHERE scope_type = ? AND scope_id = ? AND vanish = 1`,
+    await deleteMessagesWhere(
+      pool,
+      "scope_type = ? AND scope_id = ? AND vanish = 1",
       [scopeType, scopeId]
     );
     return;
@@ -932,6 +1132,7 @@ export async function dbDeleteVanishMessagesForScope(
   for (const [id, m] of memMessages.entries()) {
     if (m.scopeType === scopeType && m.scopeId === scopeId && m.vanish) {
       memMessages.delete(id);
+      await deleteMediaOfMessages([m]);
     }
   }
 }
@@ -939,8 +1140,9 @@ export async function dbDeleteVanishMessagesForScope(
 export async function dbPruneExpiredMessages(): Promise<void> {
   const now = Date.now();
   if (pool && dbEnabled) {
-    await pool.query(
-      `DELETE FROM chat_messages WHERE expires_at IS NOT NULL AND expires_at <= ?`,
+    await deleteMessagesWhere(
+      pool,
+      "expires_at IS NOT NULL AND expires_at <= ?",
       [now]
     );
     return;
@@ -948,6 +1150,7 @@ export async function dbPruneExpiredMessages(): Promise<void> {
   for (const [id, m] of memMessages.entries()) {
     if (m.expiresAt !== null && m.expiresAt <= now) {
       memMessages.delete(id);
+      await deleteMediaOfMessages([m]);
     }
   }
 }
@@ -988,7 +1191,69 @@ export async function dbSaveMedia(
     return;
   }
 
-  memMedia.set(id, { mimeType, buffer, createdAt: now });
+  memMedia.set(id, {
+    mimeType,
+    buffer,
+    createdAt: now,
+    uploaderId,
+    deleteAt: null,
+  });
+}
+
+/**
+ * Erases a file. The owner check matters: anyone who received a media link can
+ * re-send it, and unsending that copy must not delete the original.
+ */
+export async function dbDeleteMedia(
+  id: string,
+  ownerId: string
+): Promise<void> {
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id FROM media_files WHERE id = ? AND uploader_id = ? LIMIT 1`,
+      [id, ownerId]
+    );
+    if (!rows.length) return;
+    // Chunks first, so a failure leaves a row that can still be found
+    await pool.query(`DELETE FROM media_chunks WHERE media_id = ?`, [id]);
+    await pool.query(`DELETE FROM media_files WHERE id = ?`, [id]);
+    return;
+  }
+  if (memMedia.get(id)?.uploaderId === ownerId) memMedia.delete(id);
+}
+
+export async function dbScheduleMediaDeletion(
+  id: string,
+  ownerId: string,
+  deleteAt: number
+): Promise<void> {
+  if (pool && dbEnabled) {
+    await pool.query(
+      `UPDATE media_files SET delete_at = ? WHERE id = ? AND uploader_id = ?`,
+      [deleteAt, id, ownerId]
+    );
+    return;
+  }
+  const entry = memMedia.get(id);
+  if (entry && entry.uploaderId === ownerId) entry.deleteAt = deleteAt;
+}
+
+export async function dbPruneScheduledMedia(): Promise<void> {
+  const now = Date.now();
+  if (pool && dbEnabled) {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, uploader_id FROM media_files
+       WHERE delete_at IS NOT NULL AND delete_at <= ? LIMIT 100`,
+      [now]
+    );
+    for (const r of rows) {
+      await dbDeleteMedia(String(r.id), String(r.uploader_id));
+    }
+    return;
+  }
+  for (const [id, entry] of memMedia.entries()) {
+    if (entry.deleteAt !== null && entry.deleteAt <= now) memMedia.delete(id);
+  }
 }
 
 export async function dbGetMediaMeta(id: string): Promise<MediaMeta | null> {

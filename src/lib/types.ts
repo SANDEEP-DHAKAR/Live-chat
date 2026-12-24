@@ -1,4 +1,4 @@
-export type ChatScopeType = "dm" | "lounge" | "match";
+export type ChatScopeType = "dm";
 export type MessageKind = "text" | "image" | "video" | "audio" | "call";
 export type ThreadStatus = "accepted" | "pending" | "declined";
 export type CallType = "audio" | "video";
@@ -22,6 +22,7 @@ export interface ReplyPreview {
 export interface ChatMessage {
   id: string;
   scopeType: ChatScopeType;
+  /** The DM thread id. */
   scopeId: string;
   senderId: string;
   senderUsername: string;
@@ -56,32 +57,16 @@ export interface DmThreadSummary {
   unreadCount: number;
 }
 
-export interface LoungeRoomInfo {
-  id: string;
-  name: string;
-  topic: string;
-  emoji: string;
-  onlineCount: number;
-}
-
-export interface MatchSessionInfo {
-  matchId: string;
-  peer: PublicUser;
-}
-
-export interface SecurityNotice {
-  id: string;
-  text: string;
-  createdAt: number;
-  severity: "info" | "warning";
+export interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
 }
 
 export interface ActiveCallSession {
   callId: string;
   callType: CallType;
   peer: PublicUser;
-  scopeType: "dm" | "match";
-  scopeId: string;
   direction: "outgoing" | "incoming";
-  status: "ringing" | "connecting" | "connected";
+  iceServers: IceServer[];
 }

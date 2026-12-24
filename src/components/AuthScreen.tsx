@@ -1,19 +1,21 @@
 "use client";
 
-import { useState } from "react";
-import {
-  Eye,
-  EyeOff,
-  Lock,
-  MessageCircleHeart,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import type { PublicUser } from "@/lib/types";
+import { Avatar } from "./Avatar";
+
+type Mode = "signup" | "login" | "guest";
+
+export interface AuthRequest {
+  mode: Mode;
+  fields: Record<string, string>;
+  firstMessage: string;
+}
 
 function GoogleLogo() {
   return (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="h-5 w-5" viewBox="0 0 24 24" aria-hidden="true">
       <path
         fill="#4285F4"
         d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
@@ -34,255 +36,255 @@ function GoogleLogo() {
   );
 }
 
-interface AuthScreenProps {
-  targetProfile?: PublicUser | null;
-  targetUsernameLabel?: string;
-  isSubmitting: boolean;
-  error: string | null;
-  onClearError: () => void;
-  onLogin: (username: string, password: string) => void;
-  onSignup: (username: string, displayName: string, password: string) => void;
-  onGuest: (displayName: string) => void;
+export function PasswordField({
+  value,
+  onChange,
+  isNew,
+  required = true,
+  label = "Password",
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  isNew: boolean;
+  required?: boolean;
+  label?: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <label className="block">
+      <span className="mb-1.5 block text-sm font-medium">{label}</span>
+      <span className="relative block">
+        <input
+          type={visible ? "text" : "password"}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          required={required}
+          minLength={isNew ? 4 : undefined}
+          autoComplete={isNew ? "new-password" : "current-password"}
+          className="field pr-12"
+        />
+        <button
+          type="button"
+          onClick={() => setVisible((v) => !v)}
+          aria-label={visible ? "Hide password" : "Show password"}
+          className="absolute inset-y-0 right-0 flex w-12 items-center justify-center text-muted hover:text-ink"
+        >
+          {visible ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+        </button>
+      </span>
+    </label>
+  );
 }
 
+export const cleanUsername = (raw: string) =>
+  raw.toLowerCase().replace(/[^a-z0-9_.]/g, "").slice(0, 24);
+
 export function AuthScreen({
-  targetProfile,
-  targetUsernameLabel,
-  isSubmitting,
+  targetUsername,
+  target,
+  submitting,
   error,
   onClearError,
-  onLogin,
-  onSignup,
-  onGuest,
-}: AuthScreenProps) {
-  const [mode, setMode] = useState<"login" | "signup" | "guest">(
-    targetProfile || targetUsernameLabel ? "guest" : "signup"
-  );
+  onSubmit,
+  onGoogle,
+}: {
+  targetUsername?: string;
+  target: PublicUser | null;
+  submitting: boolean;
+  error: string | null;
+  onClearError: () => void;
+  onSubmit: (request: AuthRequest) => void;
+  onGoogle: (draft: string) => void;
+}) {
+  const [mode, setMode] = useState<Mode>(target ? "guest" : "signup");
+  const [message, setMessage] = useState("");
+  const [name, setName] = useState("");
   const [username, setUsername] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [showPass, setShowPass] = useState(false);
+  const [googleEnabled, setGoogleEnabled] = useState(false);
 
-  const handleModeChange = (next: "login" | "signup" | "guest") => {
+  useEffect(() => {
+    fetch("/api/auth/providers")
+      .then((r) => r.json())
+      .then((d: { googleEnabled?: boolean }) =>
+        setGoogleEnabled(Boolean(d.googleEnabled))
+      )
+      .catch(() => {});
+  }, []);
+
+  const changeMode = (next: Mode) => {
     setMode(next);
     onClearError();
   };
 
-  const handleGoogleClick = () => {
-    onClearError();
-    const nextPath =
-      typeof window !== "undefined" ? window.location.pathname : "/";
-    window.location.href = `/api/auth/google?next=${encodeURIComponent(
-      nextPath
-    )}`;
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const fields: Record<string, string> =
+      mode === "guest"
+        ? { displayName: name.trim() }
+        : mode === "login"
+        ? { username: username.trim(), password }
+        : { username, displayName: name.trim() || username, password };
+    onSubmit({ mode, fields, firstMessage: target ? message : "" });
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (mode === "login") {
-      onLogin(username.trim(), password);
-    } else if (mode === "signup") {
-      onSignup(username.trim(), displayName.trim() || username.trim(), password);
-    } else {
-      onGuest(displayName.trim() || "Guest");
-    }
-  };
+  const submitLabel = submitting
+    ? "One moment…"
+    : target && message.trim()
+    ? "Send message"
+    : mode === "login"
+    ? "Log in"
+    : mode === "signup"
+    ? "Create account"
+    : target
+    ? "Open chat"
+    : "Continue as guest";
+
+  const link = (next: Mode, label: string) => (
+    <button
+      type="button"
+      onClick={() => changeMode(next)}
+      className="font-medium text-accent-text hover:underline"
+    >
+      {label}
+    </button>
+  );
 
   return (
-    <div className="min-h-screen bg-[#050507] text-zinc-100 relative overflow-hidden flex items-center justify-center p-4">
-      {/* Ambient glow */}
-      <div className="pointer-events-none absolute -top-36 left-1/3 h-80 w-80 rounded-full bg-fuchsia-600/[0.08] blur-[120px]" />
-      <div className="pointer-events-none absolute -bottom-36 right-1/3 h-80 w-80 rounded-full bg-sky-500/[0.09] blur-[120px]" />
-
-      <div className="relative z-10 w-full max-w-[390px] space-y-3.5 animate-soft-pop">
-        {/* VIP Invite Card when opened via /u/username */}
-        {(targetProfile || targetUsernameLabel) && (
-          <div className="rounded-3xl border border-white/10 bg-[#101016]/90 backdrop-blur-xl p-4 flex items-center gap-3.5 shadow-xl">
-            <div className="h-12 w-12 shrink-0 rounded-full bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px]">
-              <div
-                className="flex h-full w-full items-center justify-center rounded-full text-sm font-bold text-white"
-                style={{
-                  backgroundColor: targetProfile?.avatarColor || "#16161f",
-                }}
-              >
-                {(targetProfile?.username || targetUsernameLabel || "U")
-                  .slice(0, 2)
-                  .toUpperCase()}
-              </div>
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-white truncate">
-                Message @{targetProfile?.username || targetUsernameLabel}
-              </div>
-              <p className="text-xs text-zinc-400">
-                {targetProfile
-                  ? `${targetProfile.online ? "Active now · " : ""}Private DM on Kavach`
-                  : "Join below to message safely"}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Main Frosted Glass Card */}
-        <div className="rounded-3xl border border-white/[0.09] bg-[#0d0d12]/90 backdrop-blur-2xl px-7 py-8 shadow-[0_24px_80px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.06)]">
-          <div className="flex flex-col items-center mb-6">
-            <div className="mb-3.5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-tr from-[#feda75] via-[#d62976] to-[#4f5bd5] p-[2px] shadow-lg shadow-pink-500/20">
-              <div className="flex h-full w-full items-center justify-center rounded-[14px] bg-[#09090d]">
-                <MessageCircleHeart className="h-8 w-8 text-white" />
-              </div>
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">
-              Kavach
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center px-6 py-10">
+      {target ? (
+        <div className="mb-7 flex items-center gap-4">
+          <Avatar user={target} className="h-16 w-16 text-xl" />
+          <div className="min-w-0">
+            <h1 className="truncate text-2xl font-semibold tracking-tight">
+              {target.displayName}
             </h1>
-            <p className="mt-1 text-xs text-zinc-400 text-center">
-              Private DMs, Safe Lounge &amp; Vanish Mode.
-            </p>
-          </div>
-
-          {/* Google Login / Signup Button */}
-          <button
-            type="button"
-            onClick={handleGoogleClick}
-            className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-white py-2.5 px-4 text-xs font-semibold text-zinc-900 shadow-md hover:bg-zinc-100 active:scale-[0.99] transition"
-          >
-            <GoogleLogo />
-            <span>Continue with Google</span>
-          </button>
-
-          <div className="my-4 flex items-center gap-3">
-            <div className="h-px flex-1 bg-white/[0.08]" />
-            <span className="text-[11px] font-semibold text-zinc-500">OR</span>
-            <div className="h-px flex-1 bg-white/[0.08]" />
-          </div>
-
-          {/* Sleek Segmented Mode Switcher */}
-          <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white/[0.04] p-1 mb-4 border border-white/[0.06]">
-            {(
-              [
-                ["signup", "Sign up"],
-                ["login", "Log in"],
-                ["guest", "Guest"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleModeChange(id)}
-                className={`rounded-xl py-2 text-xs font-semibold transition ${
-                  mode === id
-                    ? "bg-white text-black shadow-sm"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3">
-            {mode !== "guest" && (
-              <input
-                type="text"
-                value={username}
-                onChange={(e) =>
-                  setUsername(
-                    mode === "signup"
-                      ? e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, "")
-                      : e.target.value
-                  )
-                }
-                required
-                minLength={3}
-                maxLength={80}
-                placeholder={
-                  mode === "login"
-                    ? "Username or email"
-                    : "Username (e.g. sandeep_01)"
-                }
-                className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-4 py-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#0095f6]/70 focus:ring-2 focus:ring-[#0095f6]/15 focus:outline-none transition"
-              />
-            )}
-
-            {(mode === "signup" || mode === "guest") && (
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                required={mode === "guest"}
-                maxLength={32}
-                placeholder={
-                  mode === "guest"
-                    ? "Choose a nickname (e.g. Alex)"
-                    : "Display name (optional)"
-                }
-                className="w-full rounded-2xl border border-white/[0.08] bg-black/50 px-4 py-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#0095f6]/70 focus:ring-2 focus:ring-[#0095f6]/15 focus:outline-none transition"
-              />
-            )}
-
-            {mode !== "guest" && (
-              <div className="relative">
-                <input
-                  type={showPass ? "text" : "password"}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  minLength={4}
-                  placeholder="Password"
-                  className="w-full rounded-2xl border border-white/[0.08] bg-black/50 pl-4 pr-11 py-3 text-xs text-white placeholder:text-zinc-500 focus:border-[#0095f6]/70 focus:ring-2 focus:ring-[#0095f6]/15 focus:outline-none transition"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPass((v) => !v)}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white transition"
-                >
-                  {showPass ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            )}
-
-            {error && (
-              <p className="rounded-xl bg-rose-500/10 border border-rose-500/20 py-2 px-3 text-center text-xs text-rose-300">
-                {error}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="mt-1 w-full rounded-2xl bg-gradient-to-r from-[#0095f6] to-[#3b82f6] py-3 text-sm font-semibold text-white shadow-lg shadow-sky-500/25 hover:brightness-110 active:scale-[0.99] transition disabled:opacity-50"
-            >
-              {isSubmitting
-                ? "Connecting..."
-                : mode === "login"
-                ? "Log In"
-                : mode === "signup"
-                ? "Create Account"
-                : "Enter as Guest"}
-            </button>
-          </form>
-
-          <div className="mt-6 flex items-center justify-center gap-4 text-[11px] text-zinc-500">
-            <span className="inline-flex items-center gap-1">
-              <Lock className="h-3 w-3 text-zinc-400" />
-              No phone needed
-            </span>
-            <span>·</span>
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="h-3 w-3 text-emerald-400" />
-              Safe Requests
-            </span>
-            <span>·</span>
-            <span className="inline-flex items-center gap-1">
-              <Sparkles className="h-3 w-3 text-sky-400" />
-              Vanish Mode
-            </span>
+            <p className="truncate text-muted">@{target.username}</p>
+            {target.bio && <p className="mt-1 text-sm">{target.bio}</p>}
           </div>
         </div>
+      ) : (
+        <div className="mb-7">
+          <h1 className="text-3xl font-semibold tracking-tight">Kavach</h1>
+          <p className="mt-2 text-lg text-muted">
+            {targetUsername
+              ? `We couldn't find @${targetUsername}. You can still use Kavach to chat and call.`
+              : "Private messages and calls. No phone number needed."}
+          </p>
+        </div>
+      )}
+
+      <form onSubmit={submit} className="space-y-4">
+        {target && (
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium">
+              Your message
+            </span>
+            <textarea
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              required={mode === "guest"}
+              autoFocus
+              rows={3}
+              maxLength={4000}
+              className="field resize-none"
+            />
+          </label>
+        )}
+
+        {mode !== "guest" && (
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium">
+              {mode === "login" ? "Username or email" : "Username"}
+            </span>
+            <input
+              value={username}
+              onChange={(e) =>
+                setUsername(
+                  mode === "signup"
+                    ? cleanUsername(e.target.value)
+                    : e.target.value
+                )
+              }
+              required
+              minLength={3}
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              className="field"
+            />
+          </label>
+        )}
+
+        {mode !== "login" && (
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium">
+              Your name
+              {mode === "signup" && (
+                <span className="font-normal text-muted"> (optional)</span>
+              )}
+            </span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required={mode === "guest"}
+              maxLength={32}
+              autoComplete="name"
+              className="field"
+            />
+          </label>
+        )}
+
+        {mode !== "guest" && (
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            isNew={mode === "signup"}
+          />
+        )}
+
+        {error && (
+          <p role="alert" className="text-sm font-medium text-danger">
+            {error}
+          </p>
+        )}
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="btn btn-primary w-full"
+        >
+          {submitLabel}
+        </button>
+        {googleEnabled && (
+          <button
+            type="button"
+            onClick={() => onGoogle(target ? message : "")}
+            className="btn btn-quiet w-full"
+          >
+            <GoogleLogo />
+            Continue with Google
+          </button>
+        )}
+      </form>
+
+      <div className="mt-6 space-y-2 text-[15px] text-muted">
+        {mode === "login" ? (
+          <p>New to Kavach? {link("signup", "Create an account")}</p>
+        ) : (
+          <p>Have an account? {link("login", "Log in")}</p>
+        )}
+        {mode === "guest" ? (
+          <p>Want to keep your chats? {link("signup", "Create an account")}</p>
+        ) : (
+          <p>Just looking? {link("guest", "Continue as a guest")}</p>
+        )}
+        <p className="pt-2 text-sm">
+          <a href="/privacy" className="hover:underline">
+            Privacy policy
+          </a>
+        </p>
       </div>
-    </div>
+    </main>
   );
 }

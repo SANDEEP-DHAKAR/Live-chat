@@ -1,13 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <defs>
-    <linearGradient id="igGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#feda75"/>
-      <stop offset="50%" stop-color="#d62976"/>
-      <stop offset="100%" stop-color="#4f5bd5"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="30" fill="#000000"/>
-  <rect x="10" y="10" width="108" height="108" rx="26" stroke="url(#igGrad)" stroke-width="6" fill="#0a0a0a"/>
-  <path d="M64 32C45.2 32 30 45.4 30 62c0 8.9 4.4 16.9 11.4 22.3L38 96l13.2-5.6c4 1.1 8.3 1.6 12.8 1.6 18.8 0 34-13.4 34-30S82.8 32 64 32z" stroke="#ffffff" stroke-width="6" stroke-linejoin="round"/>
-  <path d="M55 62l6 6 13-13" stroke="#3797f0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect width="128" height="128" rx="30" fill="#2962f0"/>
+  <path d="M64 30C45 30 30 43.4 30 60c0 8.9 4.4 16.9 11.4 22.3L38 96l14.2-7.2c3.7.9 7.7 1.4 11.8 1.4 19 0 34-13.4 34-30.200S83 30 64 30z" fill="#fff"/>
+  <path d="M51 60l9 9 18-18" stroke="#2962f0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

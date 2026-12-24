@@ -1,10 +1,19 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Kavach — Safe Live Chat",
+  title: "Kavach",
   description:
-    "Instagram-style safe live messenger with private chat links, message requests, vanish mode, safe lounge, and 1-on-1 match.",
+    "Private messages, voice and video calls from one link. No phone number needed.",
+};
+
+export const viewport: Viewport = {
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#0e1014" },
+  ],
 };
 
 export default function RootLayout({
@@ -13,10 +22,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
-      <body className="antialiased bg-black text-neutral-100 selection:bg-[#0095f6]/30 selection:text-white">
-        {children}
-      </body>
+    <html lang="en">
+      <body className="antialiased">{children}</body>
     </html>
   );
 }
